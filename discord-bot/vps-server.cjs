@@ -49,6 +49,7 @@ async function getGlobalMessages(uid) {
 }
 
 const { sendAllReminders } = require('./utils/reminder-system.cjs');
+const { postDebtCallout } = require('./utils/debt-callout.cjs');
 const {
   getUserState,
   saveUserState,
@@ -1494,6 +1495,17 @@ cron.schedule('0 20 * * 0', async () => {
     console.error('[Cron] Reminder error:', error);
   }
 });
+
+// ============ HARI PEMBALASAN (1st of the month, 12:00 WIB) ============
+// GIF + tags everyone with an unpaid invoice share in #invoice-makan-siang.
+cron.schedule('0 12 1 * *', async () => {
+  try {
+    const r = await postDebtCallout(client);
+    console.log(`[Pembalasan] posted: ${r.debtors} debtors, ${r.tagged} tagged`);
+  } catch (err) {
+    console.error('[Pembalasan] error:', err.message);
+  }
+}, { timezone: 'Asia/Jakarta' });
 
 // ============ DAILY IMAGE POSTS (Asia/Jakarta) ============
 // One post per day to a fixed channel. Images are sent as file attachments
