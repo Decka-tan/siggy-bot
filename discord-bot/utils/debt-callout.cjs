@@ -29,6 +29,16 @@ const rupiah = (n) => `Rp${Math.round(n).toLocaleString('id-ID')}`;
 function collectDebts(guildId) {
   const db = readDB();
   const people = new Map();
+  // A name recorded with a Discord id on any invoice keeps that id where a later
+  // share of the same (canonical) name was saved without one.
+  const idByName = new Map();
+  for (const inv of Object.values(db.invoices || {})) {
+    for (const p of inv.participants || []) {
+      if (!SNOWFLAKE.test(p.userId || '')) continue;
+      const key = getCanonicalName(p.username || '', db).toLowerCase().trim();
+      if (!idByName.has(key)) idByName.set(key, p.userId);
+    }
+  }
   for (const inv of Object.values(db.invoices || {})) {
     if (guildId && inv.guildId !== guildId) continue;
     const creatorId = inv.creator?.id || inv.creator?.userId;
@@ -38,7 +48,7 @@ function collectDebts(guildId) {
       if (amount <= 0) continue;
       const canonical = getCanonicalName(p.username || '', db);
       let id = SNOWFLAKE.test(p.userId || '') ? p.userId : null;
-      if (!id) id = resolveName(p.username || '') || resolveName(canonical) || null;
+      if (!id) id = resolveName(p.username || '') || resolveName(canonical) || idByName.get(canonical.toLowerCase().trim()) || null;
       if (id && !SNOWFLAKE.test(id)) id = null;
       if (id && id === creatorId) continue;
       const key = id || `name:${canonical.toLowerCase().trim()}`;
