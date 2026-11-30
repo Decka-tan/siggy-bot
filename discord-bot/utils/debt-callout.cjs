@@ -19,8 +19,18 @@ const { resolveName } = require('./payment-db.cjs');
 const CALLOUT = {
   guildId: '1455014277197860908',
   channelId: '1459522899932086420', // #invoice-makan-siang
-  gif: path.join(__dirname, '..', 'assets', 'hari-pembalasan.gif'),
+  // The GIF flips the calendar through the last three days of the month that
+  // just ended, so there is one per month length (28, 29, 30, 31).
+  gifFor: (lastDay) => path.join(__dirname, '..', 'assets', 'hari-pembalasan', `${lastDay}.gif`),
 };
+
+/** Last day of the month before `now`, in Jakarta time. */
+function previousMonthLastDay(now = new Date()) {
+  const [y, m] = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit' })
+    .format(now).split('-').map(Number);
+  // Day 0 of month m (1-based) is the last day of month m-1.
+  return new Date(Date.UTC(y, m - 1, 0)).getUTCDate();
+}
 
 const SNOWFLAKE = /^\d{17,20}$/;
 const rupiah = (n) => `Rp${Math.round(n).toLocaleString('id-ID')}`;
@@ -109,7 +119,7 @@ async function postDebtCallout(client, { dryRun = false } = {}) {
     for (let i = 0; i < messages.length; i++) {
       await channel.send({
         content: messages[i],
-        files: i === 0 ? [CALLOUT.gif] : [],
+        files: i === 0 ? [CALLOUT.gifFor(previousMonthLastDay())] : [],
         allowedMentions: { users: mentionIds.filter((id) => messages[i].includes(`<@${id}>`)) },
       });
     }
@@ -117,4 +127,4 @@ async function postDebtCallout(client, { dryRun = false } = {}) {
   return { posted: !dryRun, debtors: debts.length, tagged: mentionIds.length, messages };
 }
 
-module.exports = { CALLOUT, collectDebts, buildCallout, chunkMessages, postDebtCallout };
+module.exports = { CALLOUT, previousMonthLastDay, collectDebts, buildCallout, chunkMessages, postDebtCallout };
