@@ -1,0 +1,68 @@
+# Build siggy-web on GitHub and ship it to the VPS on every push to main.
+#
+# The VPS (2GB) can't run `next build`, so the image is built here and sent
+# over SSH as a `docker save` stream. No registry: the image would be public
+# next to this public repo. The SSH key in SIGGY_VPS_SSH_KEY is pinned on the
+# VPS to one forced command (scripts/ci-deploy-siggy-web.sh), it can't open a
+# shell.
+#
+# The Discord bot (discord-bot/, pm2 `siggy`) is not deployed by this.
+
+name: Deploy siggy-web
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'discord-bot/**'
+      - '**/*.md'
+  workflow_dispatch:
+
+# A newer push replaces an older one still building.
+concurrency:
+  group: deploy-siggy-web
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          push: false
+          tags: ghcr.io/decka-tan/siggy-web:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Ship to VPS and deploy
+        env:
+          SSH_KEY: ${{ secrets.SIGGY_VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.SIGGY_VPS_KNOWN_HOSTS }}
+          VPS: ${{ secrets.SIGGY_VPS_HOST }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          docker save ghcr.io/decka-tan/siggy-web:latest | gzip -1 \
+            | ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o BatchMode=yes "ubuntu@$VPS" deploy
+
+      - name: Check the site
+        run: |
+          for i in $(seq 1 20); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' https://invoice.decka.my.id/invoice/admin || true)
+            echo "attempt $i: $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 6
+          done
+          exit 1

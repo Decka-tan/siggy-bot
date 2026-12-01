@@ -17,9 +17,15 @@ DOMAIN="${DOMAIN:-invoice.decka.my.id}"
 ENV_FILE="${ENV_FILE:-/opt/siggy-bot/.siggy-web.env}"
 DATA_DIR="${DATA_DIR:-/opt/siggy-bot/discord-bot/data}"
 MEM_LIMIT="${MEM_LIMIT:-700m}"
+# Member records the web reads at runtime. Most of these files are not in git
+# (the repo is public), so an image built by CI does not carry them: they live
+# on the host and are mounted over /app/extracted-data. Seeded 1 Dec 2026 from
+# the container that was running then.
+EXTRACTED_DIR="${EXTRACTED_DIR:-/opt/siggy-web/extracted-data}"
 
 [ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE"; exit 1; }
 [ -d "$DATA_DIR" ] || { echo "missing $DATA_DIR"; exit 1; }
+[ -f "$EXTRACTED_DIR/complete-guild-members-enriched.json" ] || { echo "missing $EXTRACTED_DIR"; exit 1; }
 
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 
@@ -31,6 +37,7 @@ docker run -d \
   --add-host=host.docker.internal:host-gateway \
   --env-file "$ENV_FILE" \
   -v "$DATA_DIR:/app/discord-bot/data" \
+  -v "$EXTRACTED_DIR:/app/extracted-data" \
   --label traefik.enable=true \
   --label "traefik.http.routers.siggyweb.rule=Host(\`$DOMAIN\`)" \
   --label traefik.http.routers.siggyweb.entrypoints=https \
