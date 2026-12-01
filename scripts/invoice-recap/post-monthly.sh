@@ -33,7 +33,9 @@ echo "== $(date -Is) recap $MONTH ${DRY}"
 cd "$REPO"
 "$NODE" "$HERE/recap.cjs" "$MONTH" "$REPO/discord-bot/data/invoices.json" "$OUT"
 
-sudo -n docker run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp -e RECAP_BROWSER_CHANNEL= \
+# As the image's own user: its Python packages are not on the path for another uid.
+sudo -n docker run --rm --network host -e RECAP_BROWSER_CHANNEL= \
   -v "$HERE:/w:ro" -v "$OUT:/out" "$PW_IMAGE" python -X utf8 /w/render.py /out/banner.html
+sudo -n chown "$(id -u):$(id -g)" "$OUT/banner.png"
 
 "$NODE" "$HERE/post.cjs" "$OUT" $DRY
