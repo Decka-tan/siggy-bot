@@ -1,41 +1,53 @@
 /**
- * GIF CARD COLLECTION
+ * GIF COLLECTION (Daffa's rules, agreed 1 Dec 2026)
  *
- * Every GIF Siggy replies with (kek keong / kek monyet / tepuk tangan) can drop as
- * a collectible card for the person it replied to. Finishing one whole category
- * (all its GIFs) earns a free lunch: their share on the next lunch invoice Daffa
- * creates in #invoice-makan-siang is marked paid automatically.
- *
- * Made hard on purpose (Daffa, 25 Nov 2026) so the rewards don't run out fast:
- * - only CARD_CHANCE of shown GIFs drop as a card,
- * - a GIF the person already holds doesn't count,
- * - at most one new card per person per day (WIB).
+ * 1. Every GIF Siggy sends someone in #siggy-spam goes into their collection.
+ *    No lottery, no daily cap.
+ * 2. The same GIF never counts twice. Each category (asset folder: kek-keong,
+ *    kek-monyet, tepuk-tangan) holds 10 different GIFs.
+ * 3. One winner per month (WIB): the first person to complete 10/10 in any
+ *    category. Their share on the next lunch invoice Daffa creates in
+ *    #invoice-makan-siang is marked paid, and that category starts over at 0.
+ * 4. Completing while the month already has a winner keeps the 10/10. In a later
+ *    month the first such person Siggy sends any GIF to becomes that month's winner.
+ * Cost cap: one lunch a month (~Rp13rb).
  *
  * data/gif-collection.json:
  *   { users: { <discordId>: { username, cards: { <folder>: [gif names] }, lastCardDay,
- *                             credits: [{ category, earnedAt }], redeemed: [...] } } }
+ *                             credits: [{ category, earnedAt }], redeemed: [...] } },
+ *     winners: { "<YYYY-MM>": { userId, username, category, at } } }
  */
 const fs = require('fs');
 const path = require('path');
 const { withFileLock, writeFileAtomic } = require('./file-lock.cjs');
 
 const DB_FILE = process.env.GIF_COLLECTION_DB_PATH || path.join(__dirname, '../data/gif-collection.json');
-const CARD_CHANCE = 1 / 20; // was 1/8; Daffa: "gede bgt" (25 Nov 2026)
+const ASSETS = path.join(__dirname, '../assets');
 const LUNCH_REWARD = {
   creatorId: '392321900577161219', // decka_tan
   channelId: '1459522899932086420', // #invoice-makan-siang
 };
 
-const todayWIB = () => new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+const wib = (ms) => new Date(ms + 7 * 3600 * 1000).toISOString();
+const sizeOf = (category) => {
+  try {
+    return fs.readdirSync(path.join(ASSETS, category)).filter((f) => /\.gif$/i.test(f)).length;
+  } catch {
+    return 0;
+  }
+};
 
 function readDB() {
   try {
     const db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-    if (db && typeof db.users === 'object') return db;
+    if (db && typeof db.users === 'object') {
+      db.winners ||= {};
+      return db;
+    }
   } catch (e) {
     if (e.code !== 'ENOENT') console.error('[GIF Collection] Read error:', e.message);
   }
-  return { users: {} };
+  return { users: {}, winners: {} };
 }
 
 function update(mutator) {
@@ -54,29 +66,42 @@ const userOf = (db, userId, username) => {
 };
 
 /**
- * Called after Siggy sent `gifName` from `category` (asset folder) to `userId`.
- * Returns null when nothing dropped, else { count, total, completed }.
- * `roll` is injectable for tests.
+ * Pure rule step on an in-memory db; the backfill replays history through it.
+ * Returns null when nothing changed for the person, else one of:
+ *   { kind: 'new', category, count, total }          a GIF they didn't have yet
+ *   { kind: 'won', category, total, month }          this month's free lunch is theirs
+ *   { kind: 'full', category, total, winner }        10/10, but the month is taken
  */
-function maybeDropCard({ userId, username, category, gifName, total, roll = Math.random() }) {
+function applyGif(db, { userId, username, category, gifName, total, at = Date.now() }) {
+  db.winners ||= {};
+  const u = userOf(db, userId, username);
+  const have = (u.cards[category] ||= []);
+  const isNew = !have.includes(gifName);
+  if (isNew) {
+    have.push(gifName);
+    u.lastCardDay = wib(at).slice(0, 10);
+  }
+  const month = wib(at).slice(0, 7);
+  // A full set in any category, the one just finished first.
+  const fullCat = [category, ...Object.keys(u.cards).filter((c) => c !== category)]
+    .find((c) => (u.cards[c] || []).length >= (c === category ? total : sizeOf(c) || total));
+  if (fullCat && !db.winners[month]) {
+    const size = u.cards[fullCat].length;
+    db.winners[month] = { userId, username: u.username, category: fullCat, at };
+    u.credits.push({ category: fullCat, earnedAt: at });
+    u.cards[fullCat] = [];
+    return { kind: 'won', category: fullCat, total: size, month };
+  }
+  if (!isNew) return null;
+  if (have.length >= total) return { kind: 'full', category, total, winner: db.winners[month]?.username || null };
+  return { kind: 'new', category, count: have.length, total };
+}
+
+/** Called after Siggy sent `gifName` from `category` (asset folder) to `userId`. */
+function maybeDropCard({ userId, username, category, gifName, total }) {
   if (!userId || !category || !gifName || !total) return null;
-  if (roll >= CARD_CHANCE) return null;
   try {
-    return update((db) => {
-      const u = userOf(db, userId, username);
-      const today = todayWIB();
-      if (u.lastCardDay === today) return null;
-      const have = (u.cards[category] ||= []);
-      if (have.includes(gifName)) return null;
-      have.push(gifName);
-      u.lastCardDay = today;
-      const count = have.length;
-      if (count < total) return { count, total, completed: false };
-      // Full set: bank one free lunch and start the set over.
-      u.credits.push({ category, earnedAt: Date.now() });
-      u.cards[category] = [];
-      return { count, total, completed: true };
-    });
+    return update((db) => applyGif(db, { userId, username, category, gifName, total }));
   } catch (e) {
     console.error('[GIF Collection] Drop error:', e.message);
     return null;
@@ -140,4 +165,4 @@ function applyLunchRewards(invoice) {
   return taken.map(({ userId, username, amount, category }) => ({ userId, username, amount, category }));
 }
 
-module.exports = { maybeDropCard, applyLunchRewards, CARD_CHANCE, LUNCH_REWARD, DB_FILE };
+module.exports = { maybeDropCard, applyGif, applyLunchRewards, LUNCH_REWARD, DB_FILE, readDB, update };

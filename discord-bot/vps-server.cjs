@@ -1928,6 +1928,8 @@ const SPECIAL_REPLIES = (THANKS_WORDS.special || []).map((s) => ({
   gifs: s.gifs ? gifsIn(s.gifs) : [],
 }));
 const KEK_KEONG = { reply: 'kek keong \u{1F40C}', folder: 'kek-keong', gifs: gifsIn('kek-keong') };
+// Collection name for a GIF folder, e.g. a win in another category than the one just shown.
+const labelOfFolder = (folder) => [KEK_KEONG, ...SPECIAL_REPLIES].find((r) => r.folder === folder)?.reply || folder;
 
 // A non-admin writing "thx @Siggy" triggers both paths; reply once per message.
 const thanksReplied = new Set();
@@ -1968,22 +1970,26 @@ async function replyKekKeong(channelOrId, messageId, { reply, gifs, folder } = K
     }
     const gif = gifs.length && Math.random() < REPLY_GIF_CHANCE ? gifs[Math.floor(Math.random() * gifs.length)] : null;
     const gifName = gif ? require('path').basename(gif) : null;
-    // A shown GIF may drop as a collectible card (utils/gif-collection.cjs).
-    // Cards drop only in #siggy-spam (Daffa, 25 Nov 2026); elsewhere the GIF is just a reply.
+    // Every GIF shown in #siggy-spam goes into the person's collection
+    // (utils/gif-collection.cjs has the rules); elsewhere the GIF is just a reply.
     const card = gif && folder && channel.id === CARD_DROP_CHANNEL
-      ?gifCollection.maybeDropCard({ userId: user.id, username: user.username, category: folder, gifName, total: gifs.length })
+      ? gifCollection.maybeDropCard({ userId: user.id, username: user.username, category: folder, gifName, total: gifs.length })
       : null;
     let content;
-    if (card?.completed) {
-      content = `\u{1F389} <@${user.id}> koleksi **${reply}** lengkap ${card.total}/${card.total}! ` +
-        `makan siang berikutnya di invoice Daffa gratis \u{1F371}`;
-    } else if (card) {
-      content = `✨ kartu baru: **${reply}** ${card.count}/${card.total}`;
+    if (card?.kind === 'won') {
+      content = `\u{1F389} <@${user.id}> koleksi **${labelOfFolder(card.category)}** lengkap ${card.total}/${card.total}! ` +
+        `kamu pemenang bulan ini, makan siang berikutnya di invoice Daffa gratis \u{1F371}`;
+    } else if (card?.kind === 'full') {
+      content = `\u{1F389} koleksi **${reply}** lengkap ${card.total}/${card.total}! ` +
+        `jatah makan gratis bulan ini udah diambil ${card.winner || 'orang lain'}, koleksimu disimpen. ` +
+        `bulan depan, begitu Siggy ngirim GIF lagi ke kamu, kamu yang menang`;
+    } else if (card?.kind === 'new') {
+      content = `✨ GIF baru masuk koleksi: **${reply}** ${card.count}/${card.total}`;
     }
     await channel.send({
       ...(gif ? { files: [{ attachment: gif, name: gifName }], ...(content ? { content } : {}) } : { content: reply }),
       reply: { messageReference: messageId, failIfNotExists: false },
-      allowedMentions: card?.completed ? { users: [user.id], repliedUser: true } : { repliedUser: false },
+      allowedMentions: card?.kind === 'won' ? { users: [user.id], repliedUser: true } : { repliedUser: false },
     });
   } catch (e) {
     console.error('[Thanks Reply] Error:', e.message);
