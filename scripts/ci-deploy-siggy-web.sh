@@ -30,8 +30,11 @@ echo "$loaded"
 grep -qx "Loaded image: $IMAGE" <<<"$loaded" || { echo "unexpected image, refusing"; exit 1; }
 
 # The run flags live in the repo script; bring it to main first. Only a
-# fast-forward: a diverged checkout is left alone and reported.
-git -C "$REPO" pull --ff-only -q origin main || echo "warning: $REPO not fast-forwarded, using its current deploy script"
+# fast-forward: a diverged checkout is left alone and reported. As the
+# checkout's owner: root has no GitHub access here (1 Dec 2026, the first CI
+# deploy ran the stale script because of that).
+sudo -u "$(stat -c %U "$REPO")" git -C "$REPO" pull --ff-only -q origin main \
+  || echo "warning: $REPO not fast-forwarded, using its current deploy script"
 
 bash "$REPO/scripts/deploy-siggy-web.sh"
 docker image prune -f >/dev/null
