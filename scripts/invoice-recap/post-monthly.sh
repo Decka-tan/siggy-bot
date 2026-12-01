@@ -14,7 +14,7 @@ set -euo pipefail
 
 REPO=/opt/siggy-bot
 NODE=/opt/node-v24.22.1-linux-x64/bin/node
-PW_IMAGE=mcr.microsoft.com/playwright/python:v1.49.1-noble
+PW_IMAGE=siggy-recap-render:1.49.1
 HERE="$REPO/scripts/invoice-recap"
 
 MONTH=""
@@ -31,6 +31,8 @@ OUT="$HERE/out/$MONTH"
 
 echo "== $(date -Is) recap $MONTH ${DRY}"
 cd "$REPO"
+# Build the renderer once (render.Dockerfile); later runs reuse it.
+sudo -n docker image inspect "$PW_IMAGE" >/dev/null 2>&1 \n  || sudo -n docker build -q -t "$PW_IMAGE" -f "$HERE/render.Dockerfile" "$HERE"
 "$NODE" "$HERE/recap.cjs" "$MONTH" "$REPO/discord-bot/data/invoices.json" "$OUT"
 
 # As the image's own user: its Python packages are not on the path for another uid.
