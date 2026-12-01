@@ -224,7 +224,39 @@ async function deletePaymentAction(formData: FormData) {
 }
 
 // --- DATA ---
-type Filters = { guild?: string; q?: string; status?: string; creator?: string };
+type Filters = { guild?: string; q?: string; status?: string; creator?: string; period?: string };
+
+// Stats period: all time, the last 7 or 30 days (today included), or one month
+// ("2026-11"). Anything else falls back to all time.
+const PERIOD_DAYS: Record<string, number> = { '7d': 7, '30d': 30 };
+const isMonthKey = (v?: string) => !!v && /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
+const normalizePeriod = (v?: string) => (v && (PERIOD_DAYS[v] || isMonthKey(v)) ? v : 'all');
+
+// Invoices are dated in Jakarta: the stored "date" (YYYY-MM-DD) when present,
+// otherwise createdAt read in Asia/Jakarta, so a 23:30 WIB bill stays on its day.
+const jakartaDay = (ms: number) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date(ms));
+function dayKeyOf(inv: InvoiceRecord): string | null {
+  if (typeof inv.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(inv.date)) return inv.date.slice(0, 10);
+  const ms = Number(inv.createdAt);
+  return Number.isFinite(ms) && ms > 0 ? jakartaDay(ms) : null;
+}
+const monthLabel = (key: string, withYear = false) =>
+  new Date(`${key}-01T00:00:00Z`).toLocaleDateString('id-ID', { month: withYear ? 'long' : 'short', year: withYear ? 'numeric' : undefined, timeZone: 'UTC' });
+
+function periodLabel(period: string) {
+  if (PERIOD_DAYS[period]) return `${PERIOD_DAYS[period]} hari terakhir`;
+  if (isMonthKey(period)) return monthLabel(period, true);
+  return 'semua waktu';
+}
+
+function inPeriod(day: string | null, period: string, today: string) {
+  if (period === 'all') return true;
+  if (!day) return false;
+  if (isMonthKey(period)) return day.slice(0, 7) === period;
+  const from = new Date(`${today}T00:00:00Z`);
+  from.setUTCDate(from.getUTCDate() - (PERIOD_DAYS[period] - 1));
+  return day >= from.toISOString().slice(0, 10) && day <= today;
+}
 
 type Debtor = {
   name: string;
@@ -272,6 +304,9 @@ function buildAdminData(filters: Filters) {
   const debtors = new Map<string, Debtor>();
   const months = new Map<string, { key: string; label: string; amount: number; count: number }>();
   const byCreator = new Map<string, { name: string; id: string | null; billed: number; outstanding: number; count: number }>();
+  const period = normalizePeriod(filters.period);
+  const today = jakartaDay(Date.now());
+  const periodTotals = { billed: 0, outstanding: 0, count: 0 };
   let billed = 0;
   let outstanding = 0;
   let rows = 0;
@@ -284,16 +319,21 @@ function buildAdminData(filters: Filters) {
     billed += total;
     outstanding += open;
 
-    const c = byCreator.get(creator) || { name: creator, id: isSnowflake(inv.creator?.id) ? inv.creator.id : null, billed: 0, outstanding: 0, count: 0 };
-    c.billed += total;
-    c.outstanding += open;
-    c.count += 1;
-    byCreator.set(creator, c);
+    const day = dayKeyOf(inv);
+    if (inPeriod(day, period, today)) {
+      const c = byCreator.get(creator) || { name: creator, id: isSnowflake(inv.creator?.id) ? inv.creator.id : null, billed: 0, outstanding: 0, count: 0 };
+      c.billed += total;
+      c.outstanding += open;
+      c.count += 1;
+      byCreator.set(creator, c);
+      periodTotals.billed += total;
+      periodTotals.outstanding += open;
+      periodTotals.count += 1;
+    }
 
-    const d = new Date(inv.date || inv.createdAt);
-    if (!Number.isNaN(d.getTime())) {
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const m = months.get(key) || { key, label: d.toLocaleDateString('id-ID', { month: 'short' }), amount: 0, count: 0 };
+    if (day) {
+      const key = day.slice(0, 7);
+      const m = months.get(key) || { key, label: monthLabel(key), amount: 0, count: 0 };
       m.amount += total;
       m.count += 1;
       months.set(key, m);
@@ -340,7 +380,17 @@ function buildAdminData(filters: Filters) {
     debtors: [...debtors.values()]
       .map(d => ({ ...d, name: d.name.charAt(0).toUpperCase() + d.name.slice(1) }))
       .sort((a, b) => b.total - a.total),
-    months: [...months.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(-6).map(([, v]) => v),
+    // Six bars: the last six months, or the six ending at the month picked.
+    months: (() => {
+      const sorted = [...months.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, v]) => v);
+      const at = isMonthKey(period) ? sorted.findIndex(m => m.key === period) : -1;
+      return at >= 0 ? sorted.slice(Math.max(0, at - 5), at + 1) : sorted.slice(-6);
+    })(),
+    // The month that is "now" for the tile, whatever the chart shows.
+    thisMonth: months.get(today.slice(0, 7)) || { amount: 0, count: 0 },
+    monthKeys: [...months.keys()].sort().reverse(),
+    period,
+    periodTotals,
     byCreator: [...byCreator.values()].sort((a, b) => b.billed - a.billed),
     payments: Object.entries(paymentDb.payments || {}) as [string, any][],
   };
@@ -367,7 +417,7 @@ function Icon({ d, className = 'h-4 w-4' }: { d: string; className?: string }) {
 export default async function InvoiceAdminPage({
   searchParams,
 }: {
-  searchParams: { tab?: string; error?: string; guild?: string; q?: string; status?: string; creator?: string; limit?: string };
+  searchParams: { tab?: string; error?: string; guild?: string; q?: string; status?: string; creator?: string; limit?: string; period?: string };
 }) {
   if (!checkAuth()) {
     return (
@@ -396,6 +446,8 @@ export default async function InvoiceAdminPage({
     q: searchParams.q || undefined,
     status: searchParams.status || undefined,
     creator: searchParams.creator || undefined,
+    // "all" is the default, so it stays out of the URL.
+    period: normalizePeriod(searchParams.period) === 'all' ? undefined : normalizePeriod(searchParams.period),
   };
   const limit = Math.max(30, Number(searchParams.limit) || 30);
   const data = buildAdminData(filters);
@@ -473,7 +525,7 @@ export default async function InvoiceAdminPage({
 
         <section className="inv-rise inv-rise-2 grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatTile label="Total ditagih" value={formatCurrency(data.billed)} hint={`${data.invoiceCount} invoice`} />
-          <StatTile label="Bulan ini" value={formatCurrency(data.months[data.months.length - 1]?.amount || 0)} hint={`${data.months[data.months.length - 1]?.count || 0} invoice`} tone="amber" />
+          <StatTile label="Bulan ini" value={formatCurrency(data.thisMonth.amount)} hint={`${data.thisMonth.count} invoice`} tone="amber" />
           <StatTile label="Ke-link" value={`${linkedCount}/${data.debtors.length}`} hint="penghutang bisa /bayar" tone="violet" />
           <StatTile label="Rekening" value={`${data.payments.length} orang`} hint="tujuan transfer terdaftar" tone="emerald" />
         </section>
@@ -644,13 +696,56 @@ export default async function InvoiceAdminPage({
         )}
 
         {tab === 'stats' && (
-          <section className="grid gap-6 lg:grid-cols-2">
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {[
+                { key: 'all', label: 'Semua waktu' },
+                { key: '7d', label: '7 hari' },
+                { key: '30d', label: '30 hari' },
+              ].map(p => (
+                <Link
+                  key={p.key}
+                  href={href({ period: p.key === 'all' ? null : p.key })}
+                  className={`rounded-full px-3 py-1.5 font-bold ring-1 transition ${data.period === p.key ? 'bg-white text-black ring-white' : 'text-text-secondary ring-white/10 hover:text-text-primary'}`}
+                >
+                  {p.label}
+                </Link>
+              ))}
+              <details className="relative">
+                <summary className={`flex cursor-pointer list-none items-center gap-1.5 rounded-full px-3 py-1.5 font-bold capitalize ring-1 transition ${isMonthKey(data.period) ? 'bg-accent/15 text-accent ring-accent/50' : 'text-text-secondary ring-white/10 hover:text-text-primary'}`}>
+                  {isMonthKey(data.period) ? monthLabel(data.period, true) : 'Pilih bulan'}
+                  <Chevron />
+                </summary>
+                <div className="absolute left-0 z-10 mt-1 max-h-72 w-44 overflow-y-auto rounded-xl bg-[#15131c] p-1 shadow-2xl ring-1 ring-white/10">
+                  {data.monthKeys.map(k => (
+                    <Link
+                      key={k}
+                      href={href({ period: k })}
+                      className={`block rounded-lg px-3 py-1.5 capitalize hover:bg-white/5 ${data.period === k ? 'text-accent' : 'text-text-primary'}`}
+                    >
+                      {monthLabel(k, true)}
+                    </Link>
+                  ))}
+                </div>
+              </details>
+              <span className="ml-auto text-text-secondary">
+                <b className="text-text-primary">{formatCurrency(data.periodTotals.billed)}</b> ditagih · <b className="text-amber-300">{formatCurrency(data.periodTotals.outstanding)}</b> belum dibayar · {data.periodTotals.count} invoice
+              </span>
+            </div>
+          <div className="grid gap-6 lg:grid-cols-2">
             <div className={`${card} p-5`}>
-              <SectionTitle aside="6 bulan terakhir">Ditagih per bulan</SectionTitle>
-              <div className="mt-5"><MonthBars months={data.months} /></div>
+              <SectionTitle aside={isMonthKey(data.period) ? `s/d ${monthLabel(data.period, true)}` : '6 bulan terakhir'}>Ditagih per bulan</SectionTitle>
+              <div className="mt-5">
+                <MonthBars
+                  months={data.months}
+                  activeKey={isMonthKey(data.period) ? data.period : undefined}
+                  hrefFor={key => href({ period: key })}
+                />
+              </div>
             </div>
             <div className={`${card} p-5`}>
-              <SectionTitle aside="semua waktu">Per pembuat</SectionTitle>
+              <SectionTitle aside={periodLabel(data.period)}>Per pembuat</SectionTitle>
+              {data.byCreator.length === 0 && <p className="mt-4 text-sm text-text-secondary">Gak ada invoice di periode ini.</p>}
               <ul className="mt-4 space-y-3">
                 {data.byCreator.map(c => (
                   <li key={c.name} className="flex items-center gap-3">
@@ -669,6 +764,7 @@ export default async function InvoiceAdminPage({
                 ))}
               </ul>
             </div>
+          </div>
           </section>
         )}
       </main>

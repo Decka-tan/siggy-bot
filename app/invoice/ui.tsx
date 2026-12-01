@@ -102,14 +102,26 @@ export function StatTile({ label, value, hint, tone = 'default' }: { label: stri
 }
 
 // Plain CSS bars; no chart library on a 2GB box.
-export function MonthBars({ months }: { months: { key: string; label: string; amount: number; count: number }[] }) {
+// activeKey highlights that month (default: the newest bar); hrefFor makes each
+// bar a link, used by the admin stats to pick a month.
+export function MonthBars({
+  months,
+  activeKey,
+  hrefFor,
+}: {
+  months: { key: string; label: string; amount: number; count: number }[];
+  activeKey?: string;
+  hrefFor?: (key: string) => string;
+}) {
   const max = Math.max(...months.map(m => m.amount), 1);
+  const active = activeKey ?? months[months.length - 1]?.key;
   return (
     <div className="flex items-end gap-2 sm:gap-3">
-      {months.map((m, i) => {
-        const last = i === months.length - 1;
+      {months.map(m => {
+        const last = m.key === active;
+        const Cell = hrefFor ? 'a' : 'div';
         return (
-          <div key={m.key} className="group flex flex-1 flex-col items-center gap-1.5" title={`${m.label}: ${formatCurrency(m.amount)} · ${m.count} tagihan`}>
+          <Cell key={m.key} {...(hrefFor ? { href: hrefFor(m.key) } : {})} className="group flex flex-1 flex-col items-center gap-1.5" title={`${m.label}: ${formatCurrency(m.amount)} · ${m.count} tagihan`}>
             <span className={`text-[10px] font-mono ${last ? 'text-accent' : 'text-text-secondary'}`}>{Math.round(m.amount / 1000)}rb</span>
             {/* Fixed-height track so the bar's % is of the track, not of the labels too. */}
             <div className="relative h-28 w-full">
@@ -118,8 +130,8 @@ export function MonthBars({ months }: { months: { key: string; label: string; am
                 style={{ height: `${Math.max(4, (m.amount / max) * 100)}%` }}
               />
             </div>
-            <span className="text-[11px] capitalize text-text-secondary">{m.label}</span>
-          </div>
+            <span className={`text-[11px] capitalize ${last && hrefFor ? 'font-bold text-accent' : 'text-text-secondary'}`}>{m.label}</span>
+          </Cell>
         );
       })}
     </div>
