@@ -11,6 +11,8 @@ const MONTHS_LONG = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Ju
 const monthLabel = (k: string, long = false) => `${(long ? MONTHS_LONG : MONTHS)[Number(k.slice(5, 7)) - 1]}${long ? ' ' + k.slice(0, 4) : " '" + k.slice(2, 4)}`;
 const dayLabel = (ms: number) => { const d = new Date(ms + WIB); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`; };
 const timeLabel = (ms: number) => new Date(ms + WIB).toISOString().slice(11, 16);
+const WEEKDAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+const weekdayLabel = (ms: number) => { const d = new Date(ms + WIB); return `${WEEKDAYS[d.getUTCDay()]}, ${d.getUTCDate()} ${MONTHS_LONG[d.getUTCMonth()]}`; };
 const rp = (n: number) => 'Rp' + Math.round(n).toLocaleString('id-ID');
 const rpShort = (n: number) => {
   const a = Math.abs(n);
@@ -113,136 +115,168 @@ export default function FinanceView({ data }: { data: FinanceData }) {
 
   const net = inSum == null ? null : inSum - outSum;
   const idx = months.indexOf(month);
+  const sel = chart.find(c => c.k === month);
+  const inShown = inSum ?? billPaid;
+  const flowMax = Math.max(1, inShown, outSum);
+
+  // Transactions grouped by WIB day, newest first.
+  const days = useMemo(() => {
+    const m = new Map<string, Tx[]>();
+    for (const t of listTx) { const k = new Date(t.at + WIB).toISOString().slice(0, 10); m.set(k, [...(m.get(k) || []), t]); }
+    return [...m.entries()];
+  }, [listTx]);
 
   return (
-    <div className="mx-auto max-w-5xl px-4 pb-16 pt-6 sm:pt-10">
-      {/* Header */}
-      <header className="inv-rise flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+    <div className="mx-auto max-w-3xl px-4 pb-24 pt-8 sm:pt-14">
+      {/* Top bar */}
+      <header className="inv-rise flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/siggy-girl-happy.png" alt="Siggy" className="h-11 w-11 rounded-full bg-white object-cover ring-2 ring-accent/60" />
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-accent">Siggy · BCA</p>
-            <h1 className="text-2xl font-black tracking-tight">Keuangan</h1>
-          </div>
+          <img src="/siggy-girl-happy.png" alt="Siggy" className="h-8 w-8 rounded-full bg-white object-cover ring-1 ring-accent/50" />
+          <p className="whitespace-nowrap text-sm font-semibold">Keuangan</p>
         </div>
-        <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-black/30 p-1">
-          <button aria-label="Bulan sebelumnya" disabled={idx <= 0} onClick={() => setMonth(months[idx - 1])} className="rounded-lg px-3 py-2 text-sm font-bold disabled:opacity-30 hover:bg-white/10">‹</button>
-          <select value={month} onChange={e => setMonth(e.target.value)} className="bg-transparent px-1 text-sm font-bold outline-none">
+        <div className="flex items-center rounded-full bg-white/[0.06] p-1">
+          <button aria-label="Bulan sebelumnya" disabled={idx <= 0} onClick={() => setMonth(months[idx - 1])} className="grid h-8 w-8 place-items-center rounded-full text-lg leading-none transition hover:bg-white/10 active:scale-95 disabled:opacity-25">‹</button>
+          <select value={month} onChange={e => setMonth(e.target.value)} aria-label="Pilih bulan" className="appearance-none bg-transparent px-2 text-center text-sm font-semibold outline-none">
             {months.slice().reverse().map(k => <option key={k} value={k} className="bg-[#101015]">{monthLabel(k, true)}</option>)}
           </select>
-          <button aria-label="Bulan berikutnya" disabled={idx >= months.length - 1} onClick={() => setMonth(months[idx + 1])} className="rounded-lg px-3 py-2 text-sm font-bold disabled:opacity-30 hover:bg-white/10">›</button>
+          <button aria-label="Bulan berikutnya" disabled={idx >= months.length - 1} onClick={() => setMonth(months[idx + 1])} className="grid h-8 w-8 place-items-center rounded-full text-lg leading-none transition hover:bg-white/10 active:scale-95 disabled:opacity-25">›</button>
         </div>
       </header>
 
-      {/* Stats */}
-      <section className="inv-rise inv-rise-2 mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
-        {inSum != null ? (
-          <Stat label="Masuk" value={rp(inSum)} tone="emerald"
-            hint={`${st!.summary.inCount} transaksi · e-statement${billPaid ? ` · ${rp(billPaid)} dari tagihan Siggy` : ''}`} />
-        ) : billPaid ? (
-          <Stat label="Masuk (sebagian)" value={rp(billPaid)} tone="emerald"
-            hint="Dari tagihan Siggy yang udah dibayar. Transfer lain nunggu e-statement." />
-        ) : (
-          <Stat label="Masuk" value="—" tone="emerald" hint="Belum ada e-statement bulan ini" />
-        )}
-        <Stat label="Keluar" value={rp(outSum)} tone="rose"
-          hint={st ? `${st.summary.outCount} transaksi · e-statement` : `${monthTx.length} transaksi · email myBCA saja`} />
-        <Stat label="Selisih" value={net == null ? '—' : `${net >= 0 ? '+' : '−'}${rp(Math.abs(net))}`} tone={net == null ? 'default' : net >= 0 ? 'emerald' : 'rose'}
-          hint={net == null ? 'Butuh e-statement' : st?.summary.closing != null ? `Saldo akhir ${rp(st.summary.closing)}` : undefined} />
-      </section>
+      {/* Hero: what went out this month, then money in and the difference */}
+      <section className="inv-rise inv-rise-2 mt-12 sm:mt-16">
+        <p className="text-sm text-text-secondary">Keluar {monthLabel(month, true)}</p>
+        <p className="mt-1 text-[44px] font-bold leading-none tracking-[-0.035em] tabular-nums sm:text-6xl">{rp(outSum)}</p>
+        <p className="mt-3 text-sm text-text-secondary">
+          {st ? `${st.summary.outCount} transaksi, angka resmi e-statement` : `${monthTx.length} transaksi myBCA. Gesek debit & ATM nunggu e-statement.`}
+        </p>
 
-      {/* Chart */}
-      <section className="inv-rise inv-rise-3 inv-card mt-4 rounded-2xl p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-bold">12 bulan terakhir</h2>
-          <div className="flex items-center gap-3 text-[11px] text-text-secondary">
-            <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-sm bg-emerald-400" /> Masuk</span>
-            <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-sm bg-rose-400" /> Keluar</span>
-            <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-sm border border-dashed border-white/50" /> Belum ada e-statement</span>
+        <div className="mt-8 grid grid-cols-2 gap-6 border-t border-white/[0.07] pt-6">
+          <div>
+            <p className="text-xs text-text-secondary">{inSum == null ? 'Masuk (baru sebagian)' : 'Masuk'}</p>
+            <p className="mt-1 text-2xl font-semibold tracking-[-0.02em] tabular-nums text-emerald-300">{inShown ? rp(inShown) : '—'}</p>
+            <p className="mt-1 text-xs leading-relaxed text-text-secondary">
+              {inSum != null ? `${st!.summary.inCount} transaksi${billPaid ? `, ${rp(billPaid)} dari tagihan Siggy` : ''}` : billPaid ? 'Dari tagihan Siggy yang udah dibayar' : 'Belum ada e-statement'}
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-text-secondary">Selisih</p>
+            <p className={`mt-1 text-2xl font-semibold tracking-[-0.02em] tabular-nums ${net == null ? 'text-text-secondary' : net >= 0 ? 'text-emerald-300' : 'text-text-primary'}`}>
+              {net == null ? '—' : `${net >= 0 ? '+' : '−'}${rp(Math.abs(net))}`}
+            </p>
+            <p className="mt-1 text-xs leading-relaxed text-text-secondary">
+              {net == null ? 'Muncul setelah e-statement bulan ini' : st?.summary.closing != null ? `Saldo akhir ${rp(st.summary.closing)}` : ''}
+            </p>
           </div>
         </div>
-        <div className="mt-4 flex h-44 items-end gap-1.5 sm:gap-2.5">
-          {chart.map(c => (
-            <button key={c.k} onClick={() => setMonth(c.k)} title={`${monthLabel(c.k, true)}: masuk ${rp(c.in)}, keluar ${rp(c.out)}`}
-              className={`group flex h-full min-w-0 flex-1 flex-col justify-end rounded-lg px-0.5 pb-1 transition ${c.k === month ? 'bg-white/[0.07]' : 'hover:bg-white/[0.04]'}`}>
-              <div className="flex h-full items-end justify-center gap-0.5 sm:gap-1">
-                <div className={`w-1/2 max-w-[18px] rounded-t ${c.full ? 'bg-emerald-400/90' : 'border border-b-0 border-dashed border-emerald-400/70 bg-emerald-400/15'}`} style={{ height: `${(c.in / chartMax) * 100}%` }} />
-                <div className={`w-1/2 max-w-[18px] rounded-t ${c.full ? 'bg-rose-400/90' : 'border border-b-0 border-dashed border-rose-400/70 bg-rose-400/15'}`} style={{ height: `${(c.out / chartMax) * 100}%` }} />
-              </div>
-              <span className={`mt-1.5 truncate text-center text-[10px] ${c.k === month ? 'font-bold text-text-primary' : 'text-text-secondary'}`}>{monthLabel(c.k)}</span>
-            </button>
-          ))}
+
+        {/* In vs out on the same scale */}
+        <div className="mt-5 space-y-1.5" aria-hidden>
+          <div className="h-1.5 rounded-full bg-white/[0.05]"><div className="h-full rounded-full bg-emerald-400/80" style={{ width: `${(inShown / flowMax) * 100}%` }} /></div>
+          <div className="h-1.5 rounded-full bg-white/[0.05]"><div className="h-full rounded-full bg-white/70" style={{ width: `${(outSum / flowMax) * 100}%` }} /></div>
         </div>
       </section>
 
-      {/* Breakdown */}
-      <section className="inv-rise inv-rise-4 mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
-        <Card title="Keluar per kategori" aside="email myBCA">
+      {/* 12 months */}
+      <section className="inv-rise inv-rise-3 mt-14">
+        <div className="flex items-baseline justify-between">
+          <h2 className="text-base font-semibold">12 bulan</h2>
+          <p className="text-xs text-text-secondary">
+            <span className="mr-3"><i className="mr-1.5 inline-block h-2 w-2 rounded-full bg-emerald-400" />masuk</span>
+            <span><i className="mr-1.5 inline-block h-2 w-2 rounded-full bg-white/60" />keluar</span>
+          </p>
+        </div>
+        <div className="mt-5 flex h-36 items-end gap-1 sm:gap-2">
+          {chart.map(c => {
+            const on = c.k === month;
+            return (
+              <button key={c.k} onClick={() => setMonth(c.k)} aria-label={`${monthLabel(c.k, true)}: masuk ${rp(c.in)}, keluar ${rp(c.out)}`}
+                className="group flex h-full min-w-0 flex-1 flex-col justify-end">
+                <div className={`flex flex-1 items-end justify-center gap-[3px] ${c.full ? '' : 'opacity-50'}`}>
+                  <div className={`w-full max-w-[10px] rounded-full transition ${on ? 'bg-emerald-400' : 'bg-emerald-400/35 group-hover:bg-emerald-400/60'}`} style={{ height: `${c.in ? Math.max(3, (c.in / chartMax) * 100) : 0}%` }} />
+                  <div className={`w-full max-w-[10px] rounded-full transition ${on ? 'bg-white' : 'bg-white/25 group-hover:bg-white/45'}`} style={{ height: `${c.out ? Math.max(3, (c.out / chartMax) * 100) : 0}%` }} />
+                </div>
+                <span className={`mt-2 text-center text-[10px] ${on ? 'font-semibold text-text-primary' : 'text-text-secondary'}`}>{MONTHS[Number(c.k.slice(5, 7)) - 1]}</span>
+              </button>
+            );
+          })}
+        </div>
+        {sel && !sel.full && <p className="mt-3 text-xs text-text-secondary">Batang pudar = belum ada e-statement, angkanya belum lengkap.</p>}
+      </section>
+
+      {/* Where it went, where it came from */}
+      <section className="inv-rise inv-rise-4 mt-14 grid grid-cols-1 gap-12 sm:grid-cols-2 sm:gap-10">
+        <div>
+          <h2 className="text-base font-semibold">Per kategori</h2>
+          <p className="mt-0.5 text-xs text-text-secondary">Transaksi myBCA. Ketuk buat nyaring daftar.</p>
           {byCat.length === 0 ? <Empty>Belum ada transaksi.</Empty> : (
-            <>
-              <div className="flex h-2.5 overflow-hidden rounded-full bg-white/5">
-                {byCat.map(([c, v]) => <div key={c} style={{ width: `${(v / emailOut) * 100}%`, background: catColor(c) }} />)}
-              </div>
-              <ul className="mt-3 space-y-1.5">
-                {byCat.map(([c, v]) => (
-                  <li key={c}>
-                    <button onClick={() => { setTab('keluar'); setCatFilter(catFilter === c ? null : c); }}
-                      className={`flex w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left text-sm transition hover:bg-white/5 ${catFilter === c ? 'bg-white/[0.07]' : ''}`}>
-                      <i className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: catColor(c) }} />
-                      <span className={`min-w-0 flex-1 truncate ${c === UNCAT ? 'italic text-text-secondary' : ''}`}>{c}</span>
-                      <span className="tabular-nums text-text-secondary">{rp(v)}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
+            <ul className="mt-4 space-y-2">
+              {byCat.map(([c, v]) => (
+                <li key={c}>
+                  <button onClick={() => { setTab('keluar'); setCatFilter(catFilter === c ? null : c); document.getElementById('daftar')?.scrollIntoView({ behavior: 'smooth' }); }}
+                    className={`-mx-2 w-[calc(100%+1rem)] rounded-xl px-2 py-1.5 text-left transition hover:bg-white/[0.04] active:scale-[0.99] ${catFilter === c ? 'bg-white/[0.06]' : ''}`}>
+                    <div className="flex items-baseline justify-between gap-3 text-sm">
+                      <span className={`truncate ${c === UNCAT ? 'text-text-secondary' : 'font-medium'}`}>{c}</span>
+                      <span className="shrink-0 tabular-nums">{rp(v)}</span>
+                    </div>
+                    <div className="mt-1.5 h-1 rounded-full bg-white/[0.05]"><div className="h-full rounded-full" style={{ width: `${(v / emailOut) * 100}%`, background: catColor(c) }} /></div>
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
-        </Card>
-        <Card title="Masuk paling gede dari" aside={st ? 'e-statement' : 'tagihan Siggy'}>
-          {st ? <Ranked rows={topIn} tone="emerald" />
-            : billPayers.length ? <Ranked rows={billPayers} tone="emerald" />
-            : <Empty>Kirim PDF e-statement {monthLabel(month, true)} ke DM Siggy.</Empty>}
-        </Card>
-        <Card title="Keluar paling gede ke" aside="email myBCA">
-          {topOut.length === 0 ? <Empty>Belum ada transaksi.</Empty> : <Ranked rows={topOut} tone="rose" />}
-        </Card>
+        </div>
+        <div className="space-y-10">
+          <div>
+            <h2 className="text-base font-semibold">Masuk dari</h2>
+            <p className="mt-0.5 text-xs text-text-secondary">{st ? 'E-statement' : 'Tagihan Siggy yang udah dibayar'}</p>
+            {(st ? topIn : billPayers).length ? <People rows={(st ? topIn : billPayers).slice(0, 5)} sign="+" /> : <Empty>Kirim PDF e-statement {monthLabel(month, true)} ke DM Siggy.</Empty>}
+          </div>
+          <div>
+            <h2 className="text-base font-semibold">Keluar ke</h2>
+            <p className="mt-0.5 text-xs text-text-secondary">Transaksi myBCA</p>
+            {topOut.length ? <People rows={topOut.slice(0, 5)} sign="−" /> : <Empty>Belum ada transaksi.</Empty>}
+          </div>
+        </div>
       </section>
 
       {/* Siggy split bills */}
       {monthBills.length > 0 && (
-        <section className="inv-card mt-4 rounded-2xl">
-          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-white/5 p-3 sm:p-4">
-            <h2 className="text-sm font-bold">Tagihan Siggy <span className="ml-1 font-normal text-text-secondary">{monthBills.length}</span></h2>
+        <section className="mt-14">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <h2 className="text-base font-semibold">Tagihan Siggy</h2>
             <p className="text-xs text-text-secondary">
-              Dibayar balik <b className="text-emerald-300">{rp(billPaid)}</b>
-              {billUnpaid > 0 && <> · belum <b className="text-amber-300">{rp(billUnpaid)}</b></>}
-              <span className="hidden sm:inline"> · bagian lu gak diitung</span>
+              <span className="text-emerald-300">{rp(billPaid)}</span> dibayar{billUnpaid > 0 && <> · <span className="text-amber-300">{rp(billUnpaid)}</span> belum</>}
             </p>
           </div>
-          <ul className="divide-y divide-white/5">
-            {(allBills ? monthBills : monthBills.slice(0, 6)).map(b => {
+          <p className="mt-0.5 text-xs text-text-secondary">Patungan yang lu talangin. Bagian lu sendiri gak diitung.</p>
+          <ul className="mt-3">
+            {(allBills ? monthBills : monthBills.slice(0, 5)).map(b => {
               const paid = sum(b.people.filter(p => p.paid), p => p.amount);
               const total = sum(b.people, p => p.amount);
               const owing = b.people.filter(p => !p.paid);
               return (
-                <li key={b.id} className="flex items-center gap-3 px-3 py-2.5 sm:px-4">
-                  <div className="w-12 shrink-0 text-center"><p className="text-xs font-bold">{dayLabel(b.at)}</p></div>
+                <li key={b.id} className="flex items-center gap-3 py-2.5">
+                  <div className="flex shrink-0 -space-x-2">
+                    {b.people.slice(0, 3).map((p, i) => <span key={i} className="rounded-full ring-2 ring-[#07070a]"><Initial name={p.name} size={26} /></span>)}
+                  </div>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold">{b.title}</p>
+                    <p className="truncate text-sm font-medium">{b.title}</p>
                     <p className="truncate text-xs text-text-secondary">
-                      {owing.length ? `Belum: ${owing.map(p => `${p.name} ${rpShort(p.amount)}`).join(', ')}` : `${b.people.length} orang, lunas semua`}
+                      {dayLabel(b.at)} · {owing.length ? <span className="text-amber-300/90">belum: {owing.map(p => p.name).join(', ')}</span> : `${b.people.length} orang, lunas`}
                     </p>
                   </div>
-                  <p className={`shrink-0 text-right text-sm font-bold tabular-nums ${owing.length ? 'text-amber-300' : 'text-emerald-300'}`}>
-                    +{rpShort(paid)}{owing.length ? <span className="font-normal text-text-secondary">/{rpShort(total)}</span> : null}
+                  <p className="shrink-0 text-right text-sm tabular-nums">
+                    <span className="font-semibold text-emerald-300">+{rp(paid)}</span>
+                    {owing.length > 0 && <span className="block text-[11px] text-text-secondary">dari {rp(total)}</span>}
                   </p>
                 </li>
               );
             })}
           </ul>
-          {monthBills.length > 6 && (
-            <button onClick={() => setAllBills(v => !v)} className="w-full border-t border-white/5 py-2.5 text-xs font-bold text-text-secondary hover:text-text-primary">
+          {monthBills.length > 5 && (
+            <button onClick={() => setAllBills(v => !v)} className="-ml-3 mt-1 rounded-full px-3 py-1.5 text-xs font-semibold text-accent transition hover:bg-white/[0.05] active:scale-95">
               {allBills ? 'Ringkas' : `Lihat semua ${monthBills.length} tagihan`}
             </button>
           )}
@@ -250,69 +284,67 @@ export default function FinanceView({ data }: { data: FinanceData }) {
       )}
 
       {/* Transactions */}
-      <section className="inv-card mt-4 rounded-2xl">
-        <div className="flex flex-wrap items-center gap-2 border-b border-white/5 p-3 sm:p-4">
-          <div className="flex rounded-xl bg-black/30 p-1 text-sm font-bold">
-            <TabBtn on={tab === 'keluar'} onClick={() => setTab('keluar')}>Keluar myBCA <span className="ml-1 text-text-secondary">{monthTx.length}</span></TabBtn>
-            <TabBtn on={tab === 'mutasi'} onClick={() => setTab('mutasi')}>Mutasi lengkap <span className="ml-1 text-text-secondary">{st ? st.rows.length : 0}</span></TabBtn>
+      <section id="daftar" className="mt-14 scroll-mt-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex rounded-full bg-white/[0.06] p-1 text-sm">
+            <TabBtn on={tab === 'keluar'} onClick={() => setTab('keluar')}>myBCA <span className="ml-1 opacity-60">{monthTx.length}</span></TabBtn>
+            <TabBtn on={tab === 'mutasi'} onClick={() => setTab('mutasi')}>Mutasi lengkap <span className="ml-1 opacity-60">{st ? st.rows.length : 0}</span></TabBtn>
           </div>
-          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Cari nama, jenis, kategori…"
-            className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm outline-none focus:border-accent/50" />
           {catFilter && tab === 'keluar' && (
-            <button onClick={() => setCatFilter(null)} className="rounded-xl bg-white/10 px-3 py-2 text-xs font-bold hover:bg-white/15">
+            <button onClick={() => setCatFilter(null)} className="rounded-full bg-accent/15 px-3 py-1.5 text-xs font-semibold text-accent transition active:scale-95">
               {catFilter} ✕
             </button>
           )}
         </div>
-        {error && <p className="mx-4 mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Cari toko, jenis, kategori" type="search"
+          className="mt-3 w-full rounded-xl bg-white/[0.06] px-4 py-2.5 text-sm outline-none ring-accent/40 placeholder:text-text-secondary/70 focus:ring-2" />
+        {error && <p className="mt-3 rounded-xl bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
 
         {tab === 'keluar' ? (
-          listTx.length === 0 ? <div className="p-6"><Empty>Gak ada transaksi yang cocok.</Empty></div> : (
-            <ul className="divide-y divide-white/5">
-              {listTx.map(t => (
-                <li key={t.id} className="flex items-center gap-3 px-3 py-2.5 sm:px-4">
-                  <div className="w-12 shrink-0 text-center">
-                    <p className="text-xs font-bold">{dayLabel(t.at)}</p>
-                    <p className="text-[10px] text-text-secondary">{timeLabel(t.at)}</p>
+          days.length === 0 ? <Empty>Gak ada transaksi yang cocok.</Empty> : (
+            <div className="mt-4">
+              {days.map(([day, rows]) => (
+                <div key={day} className="mt-4 first:mt-0">
+                  <div className="sticky top-0 z-10 -mx-4 flex items-baseline justify-between bg-[#07070a]/85 px-4 py-2 backdrop-blur">
+                    <p className="text-xs font-semibold text-text-secondary">{weekdayLabel(rows[0].at)}</p>
+                    <p className="text-xs tabular-nums text-text-secondary">−{rp(sum(rows, t => t.amount))}</p>
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold">{t.payee}</p>
-                    <p className="truncate text-xs text-text-secondary">{t.type}{t.remarks ? ` · "${t.remarks}"` : ''}</p>
-                  </div>
-                  <div className="hidden shrink-0 sm:block">
-                    {editing === t.id ? (
-                      <CatInput initial={t.category || ''} options={categories} onDone={v => saveCategory(t, v)} onCancel={() => setEditing(null)} />
-                    ) : (
-                      <CatChip cat={t.category} color={t.category ? catColor(t.category) : undefined} busy={saving === t.id} onClick={() => setEditing(t.id)} />
-                    )}
-                  </div>
-                  <div className="flex shrink-0 flex-col items-end gap-1 sm:w-28">
-                    <p className="text-right text-sm font-bold tabular-nums text-rose-300">−{rpShort(t.amount)}</p>
-                    <div className="sm:hidden">
-                      {editing === t.id ? (
-                        <CatInput initial={t.category || ''} options={categories} onDone={v => saveCategory(t, v)} onCancel={() => setEditing(null)} />
-                      ) : (
-                        <CatChip cat={t.category} color={t.category ? catColor(t.category) : undefined} busy={saving === t.id} onClick={() => setEditing(t.id)} compact />
-                      )}
-                    </div>
-                  </div>
-                </li>
+                  <ul>
+                    {rows.map(t => (
+                      <li key={t.id} className="flex items-center gap-3 py-2.5">
+                        <Initial name={t.payee} size={36} />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium">{t.payee}</p>
+                          <div className="mt-1 flex min-w-0 items-center gap-2">
+                            {editing === t.id ? (
+                              <CatInput initial={t.category || ''} options={categories} onDone={v => saveCategory(t, v)} onCancel={() => setEditing(null)} />
+                            ) : (
+                              <CatChip cat={t.category} color={t.category ? catColor(t.category) : undefined} busy={saving === t.id} onClick={() => setEditing(t.id)} />
+                            )}
+                            <span className="truncate text-xs text-text-secondary">{timeLabel(t.at)} · {t.type}{t.remarks ? ` · "${t.remarks}"` : ''}</span>
+                          </div>
+                        </div>
+                        <p className="shrink-0 text-right text-sm font-semibold tabular-nums">−{rp(t.amount)}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               ))}
-            </ul>
+            </div>
           )
         ) : !st ? (
-          <div className="p-6"><Empty>Mutasi lengkap (uang masuk, gesek debit, ATM) muncul setelah PDF e-statement {monthLabel(month, true)} dikirim ke DM Siggy. E-statement baru terbit setelah bulannya selesai.</Empty></div>
-        ) : listSt.length === 0 ? <div className="p-6"><Empty>Gak ada baris yang cocok.</Empty></div> : (
-          <ul className="divide-y divide-white/5">
+          <Empty>Mutasi lengkap (uang masuk, gesek debit, ATM) muncul setelah PDF e-statement {monthLabel(month, true)} dikirim ke DM Siggy. E-statement terbit setelah bulannya selesai.</Empty>
+        ) : listSt.length === 0 ? <Empty>Gak ada baris yang cocok.</Empty> : (
+          <ul className="mt-4">
             {listSt.map((r: StRow, i) => (
-              <li key={i} className="flex items-center gap-3 px-3 py-2.5 sm:px-4">
-                <p className="w-12 shrink-0 text-center text-xs font-bold">{dayLabel(r.at)}</p>
+              <li key={i} className="flex items-center gap-3 py-2.5">
+                <Initial name={r.party} size={36} />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold">{r.party}</p>
-                  <p className="truncate text-xs text-text-secondary">{r.desc}</p>
+                  <p className="truncate text-sm font-medium">{r.party}</p>
+                  <p className="truncate text-xs text-text-secondary">{dayLabel(r.at)} · {r.desc}</p>
                 </div>
-                <p className={`w-24 shrink-0 text-right text-sm font-bold tabular-nums sm:w-28 ${r.dir === 'in' ? 'text-emerald-300' : 'text-rose-300'}`}>
-                  {r.dir === 'in' ? '+' : '−'}{rpShort(r.amount)}
+                <p className={`shrink-0 text-right text-sm font-semibold tabular-nums ${r.dir === 'in' ? 'text-emerald-300' : ''}`}>
+                  {r.dir === 'in' ? '+' : '−'}{rp(r.amount)}
                 </p>
               </li>
             ))}
@@ -320,50 +352,22 @@ export default function FinanceView({ data }: { data: FinanceData }) {
         )}
       </section>
 
-      <p className="mt-6 text-center text-[11px] leading-relaxed text-text-secondary/70">
-        Keluar myBCA dari email BCA ke artelamon (sinkron tiap 2 menit, terakhir {data.lastSyncMs ? `${dayLabel(data.lastSyncMs)} ${timeLabel(data.lastSyncMs)} WIB` : '—'}).
-        Masuk &amp; mutasi lengkap dari e-statement, dicocokin ke ringkasan BCA.
+      <p className="mt-16 text-center text-[11px] leading-relaxed text-text-secondary/70">
+        myBCA dari email BCA, sinkron tiap 2 menit (terakhir {data.lastSyncMs ? `${dayLabel(data.lastSyncMs)} ${timeLabel(data.lastSyncMs)} WIB` : '—'}).
+        <br />Masuk & mutasi lengkap dari e-statement, dicocokin ke ringkasan BCA.
       </p>
     </div>
   );
 }
 
-function Stat({ label, value, hint, tone }: { label: string; value: string; hint?: string; tone: 'emerald' | 'rose' | 'default' }) {
-  const color = { emerald: 'text-emerald-300', rose: 'text-rose-300', default: 'text-text-primary' }[tone];
+function People({ rows, sign }: { rows: [string, number][]; sign: '+' | '−' }) {
   return (
-    <div className="inv-card rounded-2xl p-4">
-      <p className="text-[11px] font-medium uppercase tracking-wider text-text-secondary">{label}</p>
-      <p className={`mt-1.5 text-2xl font-black tracking-tight tabular-nums ${color}`}>{value}</p>
-      {hint && <p className="mt-0.5 text-xs text-text-secondary">{hint}</p>}
-    </div>
-  );
-}
-
-function Card({ title, aside, children }: { title: string; aside?: string; children: React.ReactNode }) {
-  return (
-    <div className="inv-card rounded-2xl p-4">
-      <div className="mb-3 flex items-baseline justify-between gap-2">
-        <h2 className="text-sm font-bold">{title}</h2>
-        {aside && <span className="text-[10px] uppercase tracking-wider text-text-secondary">{aside}</span>}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function Ranked({ rows, tone }: { rows: [string, number][]; tone: 'emerald' | 'rose' }) {
-  const max = Math.max(1, ...rows.map(r => r[1]));
-  return (
-    <ul className="space-y-2">
+    <ul className="mt-3 space-y-1">
       {rows.map(([name, v]) => (
-        <li key={name}>
-          <div className="flex items-baseline justify-between gap-2 text-sm">
-            <span className="min-w-0 truncate">{name}</span>
-            <span className="shrink-0 tabular-nums text-text-secondary">{rp(v)}</span>
-          </div>
-          <div className="mt-1 h-1 rounded-full bg-white/5">
-            <div className={`h-1 rounded-full ${tone === 'emerald' ? 'bg-emerald-400/80' : 'bg-rose-400/80'}`} style={{ width: `${(v / max) * 100}%` }} />
-          </div>
+        <li key={name} className="flex items-center gap-3 py-1.5">
+          <Initial name={name} size={30} />
+          <span className="min-w-0 flex-1 truncate text-sm">{name}</span>
+          <span className={`shrink-0 text-sm tabular-nums ${sign === '+' ? 'text-emerald-300' : ''}`}>{sign}{rp(v)}</span>
         </li>
       ))}
     </ul>
@@ -371,18 +375,18 @@ function Ranked({ rows, tone }: { rows: [string, number][]; tone: 'emerald' | 'r
 }
 
 function Empty({ children }: { children: React.ReactNode }) {
-  return <p className="text-sm leading-relaxed text-text-secondary">{children}</p>;
+  return <p className="mt-4 text-sm leading-relaxed text-text-secondary">{children}</p>;
 }
 
 function TabBtn({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) {
-  return <button onClick={onClick} className={`rounded-lg px-3 py-1.5 transition ${on ? 'bg-white/10 text-text-primary' : 'text-text-secondary hover:text-text-primary'}`}>{children}</button>;
+  return <button onClick={onClick} className={`rounded-full px-4 py-1.5 font-medium transition active:scale-95 ${on ? 'bg-white text-black' : 'text-text-secondary hover:text-text-primary'}`}>{children}</button>;
 }
 
-function CatChip({ cat, color, busy, onClick, compact }: { cat: string | null; color?: string; busy: boolean; onClick: () => void; compact?: boolean }) {
+function CatChip({ cat, color, busy, onClick }: { cat: string | null; color?: string; busy: boolean; onClick: () => void }) {
   return (
     <button onClick={onClick} disabled={busy}
-      className={`max-w-[9rem] truncate rounded-full border font-semibold transition disabled:opacity-50 ${compact ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-xs'} ${cat ? 'border-transparent' : 'border-dashed border-white/20 text-text-secondary hover:border-white/40 hover:text-text-primary'}`}
-      style={cat && color ? { background: `${color}22`, color } : undefined}>
+      className={`max-w-[8rem] shrink-0 truncate rounded-full px-2 py-0.5 text-[11px] font-medium transition active:scale-95 disabled:opacity-50 ${cat ? '' : 'bg-white/[0.06] text-text-secondary hover:text-text-primary'}`}
+      style={cat && color ? { background: `${color}26`, color } : undefined}>
       {busy ? '…' : cat || '+ kategori'}
     </button>
   );
@@ -391,10 +395,24 @@ function CatChip({ cat, color, busy, onClick, compact }: { cat: string | null; c
 function CatInput({ initial, options, onDone, onCancel }: { initial: string; options: string[]; onDone: (v: string) => void; onCancel: () => void }) {
   const [v, setV] = useState(initial);
   return (
-    <form onSubmit={e => { e.preventDefault(); onDone(v); }} className="flex items-center gap-1">
+    <form onSubmit={e => { e.preventDefault(); onDone(v); }} className="shrink-0">
       <input autoFocus list="siggy-cats" value={v} onChange={e => setV(e.target.value)} onKeyDown={e => e.key === 'Escape' && onCancel()} onBlur={() => onDone(v)}
-        maxLength={40} placeholder="kategori" className="w-28 rounded-lg border border-accent/40 bg-black/40 px-2 py-1 text-xs outline-none" />
+        maxLength={40} placeholder="kategori" className="w-28 rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] outline-none ring-2 ring-accent/50" />
       <datalist id="siggy-cats">{options.map(o => <option key={o} value={o} />)}</datalist>
     </form>
+  );
+}
+
+// Same look as Initial in ../ui, which can't be imported here (ui.tsx pulls in fs).
+const AVATAR_COLORS = ['#f59e0b', '#10b981', '#3b82f6', '#ec4899', '#8b5cf6', '#14b8a6', '#ef4444', '#eab308'];
+function Initial({ name, size = 36 }: { name: string; size?: number }) {
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  const color = AVATAR_COLORS[h % AVATAR_COLORS.length];
+  return (
+    <span className="inline-flex shrink-0 items-center justify-center rounded-full font-bold"
+      style={{ width: size, height: size, fontSize: size * 0.42, background: `${color}26`, color, boxShadow: `inset 0 0 0 1px ${color}40` }}>
+      {(name.trim().replace(/^(PT|CV)\.?\s+/i, '')[0] || '?').toUpperCase()}
+    </span>
   );
 }
