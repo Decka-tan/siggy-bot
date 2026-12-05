@@ -11,6 +11,7 @@ require('dotenv').config();
 const { Client, GatewayIntentBits, REST, Routes, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, StringSelectMenuBuilder, StringSelectMenuOptionBuilder } = require('discord.js');
 const cron = require('node-cron');
 const { guardInteraction } = require('./lib/interaction-guard.cjs');
+const bcaFinance = require('./lib/bca-finance.cjs');
 const fs = require('fs');
 const path = require('path');
 
@@ -1584,6 +1585,21 @@ async function handleMoodPost(interaction) {
   });
 }
 
+// ============ BCA FINANCE (owner DM only, see lib/bca-finance.cjs) ============
+if (bcaFinance.enabled()) {
+  cron.schedule('*/2 * * * *', () => {
+    bcaFinance.pollAndNotify(client).catch((e) => console.error('[BCA] poll failed:', e.message));
+  }, { timezone: 'Asia/Jakarta' });
+  cron.schedule('0 21 * * *', () => {
+    bcaFinance.sendDailyRecap(client).catch((e) => console.error('[BCA] daily recap failed:', e.message));
+  }, { timezone: 'Asia/Jakarta' });
+  cron.schedule('0 9 1 * *', () => {
+    bcaFinance.sendMonthlyRecap(client).catch((e) => console.error('[BCA] monthly recap failed:', e.message));
+  }, { timezone: 'Asia/Jakarta' });
+} else {
+  console.log('[BCA] finance tracker off (env not set)');
+}
+
 client.once('ready', () => {
   const instanceId = process.env.RENDER_SERVICE_ID || process.env.RAILWAY_SERVICE_NAME || 'LOCAL-' + Math.random().toString(36).substr(2, 5);
   console.log(`✅ ${client.user.tag} is online! [Instance: ${instanceId}]`);
@@ -2022,6 +2038,9 @@ client.on('messageCreate', async (message) => {
 
   // Handle payment proof DMs (DM = no guild)
   if (!message.guild) {
+    // Owner's finance commands ("rekap", "kat ...") never reach the payment-proof flow.
+    try { if (await bcaFinance.handleOwnerDM(message)) return; }
+    catch (e) { console.error('[BCA] DM command error:', e); }
     try { await handlePaymentProofDM(message, client); }
     catch (e) { console.error('[Payment Proof DM] Error:', e); }
     return; // Don't process DMs further
