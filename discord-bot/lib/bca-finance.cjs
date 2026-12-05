@@ -506,25 +506,49 @@ async function handleOwnerDM(message) {
 
   const c = text.match(CAT_RE);
   if (c && message.reference?.messageId) {
-    const ledger = loadLedger();
-    const txId = ledger.dmToTx[message.reference.messageId];
-    const t = txId && ledger.txs.find((x) => x.id === txId);
-    if (!t) return false;
-    const cat = c[1].trim().toLowerCase();
-    t.category = cat;
-    ledger.categoryByPayee[payeeKey(t.payee)] = cat;
-    // Same payee, still uncategorised → same category.
-    let also = 0;
-    for (const x of ledger.txs) if (!x.category && payeeKey(x.payee) === payeeKey(t.payee)) { x.category = cat; also++; }
-    saveLedger(ledger);
+    const txId = loadLedger().dmToTx[message.reference.messageId];
+    const res = txId && setCategory(txId, c[1]);
+    if (!res) return false;
     await message.reply({
-      content: `🏷️ ${t.payee} → **${cat}**. Transaksi berikutnya ke ${t.payee} otomatis masuk kategori ini${also ? ` (+${also} transaksi lama ikut)` : ''}.`,
+      content: `🏷️ ${res.payee} → **${res.category}**. Transaksi berikutnya ke ${res.payee} otomatis masuk kategori ini${res.also ? ` (+${res.also} transaksi lama ikut)` : ''}.`,
       allowedMentions: { parse: [] },
     });
     return true;
   }
   return false;
 }
+
+/**
+ * Put a transaction in a category and remember it for the payee: later mails to
+ * the same payee get it automatically, older uncategorised ones follow now.
+ * Empty category clears this one row only. Returns null for an unknown id.
+ */
+function setCategory(txId, raw) {
+  const cat = String(raw || '').trim().toLowerCase().slice(0, 40) || null;
+  return updateLedger((ledger) => {
+    const t = ledger.txs.find((x) => x.id === txId);
+    if (!t) return null;
+    t.category = cat;
+    let also = 0;
+    if (cat) {
+      ledger.categoryByPayee[payeeKey(t.payee)] = cat;
+      for (const x of ledger.txs) if (!x.category && payeeKey(x.payee) === payeeKey(t.payee)) { x.category = cat; also++; }
+    }
+    return { payee: t.payee, category: cat, also };
+  });
+}
+
+/** What the web page needs: no account digits, no Gmail/Discord bookkeeping. */
+function webData() {
+  const ledger = loadLedger();
+  return {
+    lastSyncMs: ledger.lastSyncMs,
+    txs: ledger.txs.map(({ id, at, type, payee, amount, ok, remarks, category }) => ({ id, at, type, payee, amount, ok, remarks, category })),
+    statements: Object.fromEntries(Object.entries(ledger.statements || {}).map(([k, s]) => [k, { summary: s.summary, rows: s.rows }])),
+  };
+}
+
+const isOwner = (id) => enabled() && String(id || '') === String(env().ownerId);
 
 /** Daily DM at 21:00 WIB when there was spending today. */
 async function sendDailyRecap(client) {
@@ -544,7 +568,7 @@ async function sendMonthlyRecap(client) {
 
 module.exports = {
   enabled, sync, pollAndNotify, handleOwnerDM, sendDailyRecap, sendMonthlyRecap,
-  recapText, loadLedger, importStatements, monthKey,
+  recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner,
   // exported for tests
   htmlToText, fields, parseAmount, parseWibDate, parseEmail, wibRange, txLine,
   _listIds: listIds, _fetchMessage: fetchMessage,

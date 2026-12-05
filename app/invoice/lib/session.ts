@@ -59,6 +59,7 @@ export function oauthConfig() {
 }
 
 export const STATE_COOKIE = 'siggy_oauth_state';
+export const NEXT_COOKIE = 'siggy_oauth_next';
 
 export function getMemberId() {
   return open('session', cookies().get(MEMBER_COOKIE)?.value);

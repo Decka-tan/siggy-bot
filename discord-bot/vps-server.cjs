@@ -2382,6 +2382,35 @@ const server = http.createServer((req, res) => {
         res.writeHead(404);
         res.end('Not found');
       });
+  } else if (req.url?.startsWith('/api/finance/') && tokenMatches(req.headers['x-siggy-token'])) {
+    // invoice.decka.my.id/invoice/keuangan. The web passes the logged-in
+    // Discord id; only the BCA owner gets anything back. The ledger key never
+    // leaves this process.
+    const u = new URL(req.url, 'http://local');
+    const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    if (u.pathname === '/api/finance/data' && req.method === 'GET') {
+      if (!bcaFinance.isOwner(u.searchParams.get('viewer'))) return reply(403, { error: 'forbidden' });
+      try { return reply(200, bcaFinance.webData()); }
+      catch (e) { console.error('[finance-web] data failed:', e.message); return reply(500, { error: 'internal' }); }
+    }
+    if (u.pathname === '/api/finance/category' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; if (body.length > MAX_BODY_BYTES) req.destroy(); });
+      req.on('end', () => {
+        try {
+          const { viewer, txId, category } = JSON.parse(body || '{}');
+          if (!bcaFinance.isOwner(viewer)) return reply(403, { error: 'forbidden' });
+          if (typeof txId !== 'string' || (category != null && typeof category !== 'string')) return reply(400, { error: 'bad request' });
+          const r = bcaFinance.setCategory(txId, category);
+          return r ? reply(200, r) : reply(404, { error: 'not found' });
+        } catch (e) {
+          console.error('[finance-web] category failed:', e.message);
+          return reply(400, { error: 'bad request' });
+        }
+      });
+      return;
+    }
+    return reply(404, { error: 'not found' });
   } else if (req.url === '/') {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end('Siggy Discord Bot is running! 🐱');
