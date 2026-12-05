@@ -426,7 +426,7 @@ function recapText(kind) {
   if (est) {
     lines.push(
       `**Saldo sekarang, perkiraan paling nggak: ${rp(est.estimate)}**`,
-      `-# Saldo akhir ${est.asOf} ${rp(est.closing)}${est.salary?.total ? ` + gaji ${rp(est.salary.total)}` : ''}${est.siggyIn ? ` + tagihan Siggy ${rp(est.siggyIn)}` : ''} − myBCA ${rp(est.out)}. Transfer masuk lain belum keliatan, jadi saldo asli biasanya lebih gede.`,
+      `-# Saldo akhir ${est.asOf} ${rp(est.closing)}${est.incomes.filter((x) => x.total).map((x) => ` + ${x.payer} ${rp(x.total)}`).join('')}${est.siggyIn ? ` + tagihan Siggy ${rp(est.siggyIn)}` : ''} − myBCA ${rp(est.out)}. Transfer masuk lain belum keliatan, jadi saldo asli biasanya lebih gede.`,
       '',
     );
   }
@@ -501,6 +501,56 @@ const CAT_RE = /^kat(?:egori)?\s+(.{1,40})$/i;
  * Handle an owner DM if it is a finance command. Returns true when handled,
  * so the caller stops (the payment-proof DM flow must not see it).
  */
+// ============ RECURRING INCOME ============
+// Income the e-statement can't predict yet (a new side job): kept in the
+// encrypted ledger, never in code, since this repo is public.
+//   gaji                          -> list
+//   gaji Shan 700000 tgl 30       -> add or replace (name matched to e-statement senders)
+//   gaji hapus Shan               -> remove
+const INCOME_RE = /^gaji(?:\s+(.+))?$/i;
+
+function incomeCommand(arg) {
+  const a = arg.trim();
+  const list = (incomes) => (incomes.length
+    ? ['💼 **Pemasukan rutin** (ikut keitung di perkiraan saldo)', ...incomes.map((x) => `- ${x.payer}: ${rp(x.amount)} tiap tgl ${x.day}`)].join('\n')
+    : '💼 Belum ada pemasukan rutin tambahan. Contoh: `gaji Shan 700000 tgl 30`');
+  if (!a) return list(loadLedger().incomes || []);
+
+  const del = a.match(/^hapus\s+(.+)$/i);
+  if (del) {
+    const needle = del[1].trim().toUpperCase();
+    let removed = null;
+    const left = updateLedger((ledger) => {
+      const before = ledger.incomes || [];
+      removed = before.find((x) => x.payer.includes(needle)) || null;
+      ledger.incomes = before.filter((x) => x !== removed);
+      return ledger.incomes;
+    });
+    return removed ? `🗑️ ${removed.payer} dihapus.\n${list(left)}` : `Gak nemu "${del[1]}" di daftar.\n${list(left)}`;
+  }
+
+  const m = a.match(/^(.+?)\s+(?:rp\.?\s*)?([\d.,]+)\s*(rb|k|jt)?\s+(?:tgl|tanggal)\s*(\d{1,2})$/i);
+  if (!m) return 'Formatnya: `gaji <nama> <nominal> tgl <tanggal>`, contoh `gaji Shan 700000 tgl 30`. Hapus: `gaji hapus Shan`.';
+  const mult = { rb: 1e3, k: 1e3, jt: 1e6 }[(m[3] || '').toLowerCase()] || 1;
+  const amount = Math.round(Number(m[2].replace(/[.,](?=\d{3}\b)/g, '').replace(',', '.')) * mult);
+  const day = Number(m[4]);
+  if (!(amount > 0) || day < 1 || day > 31) return 'Nominal atau tanggalnya gak kebaca.';
+  // Use the sender name exactly as the e-statement prints it, so a later
+  // statement can be matched to this income.
+  const name = m[1].trim().toUpperCase();
+  const ledger = loadLedger();
+  const parties = [...new Set(Object.values(ledger.statements || {}).flatMap((s) => s.rows.filter((r) => r.dir === 'in').map((r) => r.party)))];
+  const words = parties.filter((p) => p.toUpperCase().split(/\s+/).includes(name) || p.toUpperCase() === name);
+  const hits = words.length ? words : parties.filter((p) => p.toUpperCase().startsWith(name));
+  const payer = hits.length === 1 ? hits[0] : name;
+  const all = updateLedger((l) => {
+    l.incomes = [...(l.incomes || []).filter((x) => x.payer !== payer), { payer, amount, day }];
+    return l.incomes;
+  });
+  const note = hits.length > 1 ? `\n-# "${m[1]}" cocok ke ${hits.length} pengirim (${hits.slice(0, 3).join(', ')}), jadi disimpen apa adanya. Pakai nama yang lebih lengkap biar pas.` : '';
+  return `✅ ${payer}: ${rp(amount)} tiap tgl ${day}.\n${list(all)}${note}`;
+}
+
 async function handleOwnerDM(message) {
   if (!enabled() || message.author.id !== env().ownerId) return false;
   const text = (message.content || '').trim();
@@ -519,6 +569,12 @@ async function handleOwnerDM(message) {
     const k = RECAP_WORDS.has(word) ? word : monthKey(arg);
     if (!k) return false;
     await message.reply({ content: recapText(k), allowedMentions: { parse: [] } });
+    return true;
+  }
+
+  const g = text.match(INCOME_RE);
+  if (g) {
+    await message.reply({ content: incomeCommand(g[1] || ''), allowedMentions: { parse: [] } });
     return true;
   }
 
@@ -615,19 +671,32 @@ function estimateBalance(now = Date.now(), ledger = loadLedger(), bills = siggyB
     monthsBy.get(r.party).set(forMonth, r);
   }
   const [payer, paid] = [...monthsBy.entries()].sort((a, b) => b[1].size - a[1].size)[0] || [];
-  let salary = null;
-  if (payer && paid.size >= 3) {
+  const manual = ledger.incomes || [];
+  const incomes = [];
+  if (payer && paid.size >= 3 && !manual.some((x) => x.payer === payer)) {
     const latest = [...paid.values()].sort((a, b) => b.at - a.at)[0];
-    const expected = [];
-    for (let k = nextKey(lastKey); startOf(k) <= now; k = nextKey(k)) if (!paid.has(k)) expected.push(k);
-    salary = { payer, amount: latest.amount, months: expected, total: latest.amount * expected.length };
+    const months = [];
+    for (let k = nextKey(lastKey); startOf(k) <= now; k = nextKey(k)) if (!paid.has(k)) months.push(k);
+    incomes.push({ payer, amount: latest.amount, months, total: latest.amount * months.length, auto: true });
   }
+  // Incomes the owner told Siggy about: one payment per month on its day
+  // (the last day when the month is shorter), counted once that day passes.
+  for (const x of manual) {
+    const months = [];
+    for (let k = nextKey(lastKey); startOf(k) <= now; k = nextKey(k)) {
+      const [y, m] = k.split('-').map(Number);
+      const due = Date.UTC(y, m - 1, Math.min(x.day, new Date(Date.UTC(y, m, 0)).getUTCDate())) - WIBMS;
+      if (due <= now) months.push(k);
+    }
+    incomes.push({ payer: x.payer, amount: x.amount, months, total: x.amount * months.length, auto: false });
+  }
+  const incomeTotal = incomes.reduce((s, x) => s + x.total, 0);
 
   const outRows = ledger.txs.filter((t) => t.ok && t.at >= since && t.at <= now);
   const out = outRows.reduce((s, t) => s + t.amount, 0);
   const siggyIn = billSums(bills.filter((b) => b.at >= since && b.at <= now)).paid;
-  const estimate = last.summary.closing + (salary?.total || 0) + siggyIn - out;
-  return { asOf: lastKey, closing: last.summary.closing, salary, siggyIn, out, outCount: outRows.length, estimate };
+  const estimate = last.summary.closing + incomeTotal + siggyIn - out;
+  return { asOf: lastKey, closing: last.summary.closing, incomes, siggyIn, out, outCount: outRows.length, estimate };
 }
 
 /** What the web page needs: no account digits, no Gmail/Discord bookkeeping. */

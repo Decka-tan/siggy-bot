@@ -157,7 +157,11 @@ export default function FinanceView({ data }: { data: FinanceData }) {
           {showEst && (
             <dl className="mt-4 space-y-1.5 border-t border-white/[0.07] pt-4 text-sm">
               <EstRow label={`Saldo akhir ${monthLabel(est.asOf, true)} (e-statement)`} value={rp(est.closing)} />
-              {est.salary && est.salary.total > 0 && <EstRow label={`Gaji ${est.salary.months.map(k => monthLabel(k, true)).join(', ')} (${est.salary.payer}, dianggap udah masuk)`} value={`+${rp(est.salary.total)}`} tone="in" />}
+              {est.incomes.map(x => x.total > 0 ? (
+                <EstRow key={x.payer} label={`Gaji ${x.months.map(k => monthLabel(k, true)).join(', ')} dari ${x.payer} (dianggap udah masuk)`} value={`+${rp(x.total)}`} tone="in" />
+              ) : (
+                <EstRow key={x.payer} label={`Gaji dari ${x.payer}, ${rp(x.amount)} tiap bulan (belum jatuh tempo)`} value="—" />
+              ))}
               {est.siggyIn > 0 && <EstRow label="Tagihan Siggy yang udah dibayar" value={`+${rp(est.siggyIn)}`} tone="in" />}
               <EstRow label={`Keluar myBCA (${est.outCount} transaksi)`} value={`−${rp(est.out)}`} />
               <p className="pt-2 text-xs leading-relaxed text-text-secondary">
