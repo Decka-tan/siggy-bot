@@ -732,7 +732,7 @@ async function sendMonthlyRecap(client) {
 
 module.exports = {
   enabled, sync, pollAndNotify, handleOwnerDM, sendDailyRecap, sendMonthlyRecap,
-  recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner, estimateBalance,
+  recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner, estimateBalance, incomeCommand,
   // exported for tests
   htmlToText, fields, parseAmount, parseWibDate, parseEmail, wibRange, txLine,
   _listIds: listIds, _fetchMessage: fetchMessage,
