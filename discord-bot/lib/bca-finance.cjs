@@ -381,7 +381,8 @@ function recapText(kind) {
   const stRows = Object.values(ledger.statements || {}).flatMap((s) => s.rows).filter((r) => r.at >= start && r.at < end);
   const stIn = stRows.filter((r) => r.dir === 'in');
   const stOut = stRows.filter((r) => r.dir === 'out');
-  if (!txs.length && !stRows.length) return `📒 Rekap ${label}: belum ada transaksi yang kecatet.`;
+  const bills = siggyBills().filter((b) => b.at >= start && b.at < end);
+  if (!txs.length && !stRows.length && !bills.length) return `📒 Rekap ${label}: belum ada transaksi yang kecatet.`;
 
   const lines = [`📒 **Rekap ${label}**`, ''];
   if (stRows.length) {
@@ -409,6 +410,15 @@ function recapText(kind) {
       '',
       '**Paling gede ke**',
       ...sumBy(txs, (t) => t.payee).slice(0, 5).map(([k, v]) => `- ${k}: ${rp(v)}`),
+      '',
+    );
+  }
+  if (bills.length) {
+    const s = billSums(bills);
+    lines.push(
+      `**Tagihan Siggy** (${bills.length} tagihan, bagian lu gak diitung)`,
+      `- Udah dibayar balik: **${rp(s.paid)}** (${s.paidN} orang)`,
+      ...(s.unpaidN ? [`- Belum bayar: **${rp(s.unpaid)}** (${s.unpaidN} orang)`] : []),
       '',
     );
   }
@@ -538,10 +548,39 @@ function setCategory(txId, raw) {
   });
 }
 
+/**
+ * The owner's Siggy split bills: he paid up front, friends pay him back to his
+ * BCA. His own share is not income, so it is left out. Paid time is not stored
+ * for most rows, so a bill is dated by its own date (WIB midnight).
+ */
+function siggyBills() {
+  let db;
+  try { db = require('../utils/invoice-db.cjs').readDB(); } catch (e) { console.error('[BCA] invoices read failed:', e.message); return []; }
+  const owner = String(env().ownerId || '');
+  return Object.values(db.invoices || {})
+    .filter((i) => String(i.creator?.id) === owner)
+    .map((i) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(i.date || ''));
+      const at = m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) - 7 * 3600 * 1000 : i.createdAt;
+      const people = (i.participants || [])
+        .filter((p) => String(p.userId || '') !== owner)
+        .map((p) => ({ name: p.username, amount: Number(p.amount) || 0, paid: !!p.paid }));
+      return { id: i.id, at, title: i.title || '(tanpa judul)', people };
+    })
+    .filter((b) => b.people.length);
+}
+
+function billSums(bills) {
+  let paid = 0; let unpaid = 0; let paidN = 0; let unpaidN = 0;
+  for (const b of bills) for (const p of b.people) { if (p.paid) { paid += p.amount; paidN++; } else { unpaid += p.amount; unpaidN++; } }
+  return { paid, unpaid, paidN, unpaidN };
+}
+
 /** What the web page needs: no account digits, no Gmail/Discord bookkeeping. */
 function webData() {
   const ledger = loadLedger();
   return {
+    siggy: siggyBills(),
     lastSyncMs: ledger.lastSyncMs,
     txs: ledger.txs.map(({ id, at, type, payee, amount, ok, remarks, category }) => ({ id, at, type, payee, amount, ok, remarks, category })),
     statements: Object.fromEntries(Object.entries(ledger.statements || {}).map(([k, s]) => [k, { summary: s.summary, rows: s.rows }])),

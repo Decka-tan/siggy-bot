@@ -3,7 +3,9 @@
 export type Tx = { id: string; at: number; type: string; payee: string; amount: number; ok: boolean; remarks: string | null; category: string | null };
 export type StRow = { at: number; dir: 'in' | 'out'; amount: number; desc: string; party: string };
 export type Statement = { summary: { opening?: number; inSum: number; inCount: number; outSum: number; outCount: number; closing?: number }; rows: StRow[] };
-export type FinanceData = { lastSyncMs: number; txs: Tx[]; statements: Record<string, Statement> };
+// Siggy split bills the owner created; his own share is already left out.
+export type Bill = { id: string; at: number; title: string; people: { name: string; amount: number; paid: boolean }[] };
+export type FinanceData = { lastSyncMs: number; txs: Tx[]; statements: Record<string, Statement>; siggy?: Bill[] };
 
 // The bot's local HTTP server; same host as BOT_REFRESH_URL (see ../page.tsx).
 export function botUrl(pathname: string) {

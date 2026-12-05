@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import type { FinanceData, StRow, Tx } from './lib';
+import type { Bill, FinanceData, StRow, Tx } from './lib';
 
 // WIB helpers. Every timestamp is epoch ms; shift by +7h and read UTC fields.
 const WIB = 7 * 3600 * 1000;
@@ -32,12 +32,13 @@ const UNCAT = 'belum dikategoriin';
 export default function FinanceView({ data }: { data: FinanceData }) {
   const [txs, setTxs] = useState<Tx[]>(data.txs);
   const statements = data.statements;
+  const bills: Bill[] = data.siggy ?? [];
 
   // Months that have anything, newest last; always include the current month.
   const months = useMemo(() => {
-    const s = new Set<string>([monthOf(Date.now()), ...Object.keys(statements), ...txs.map(t => monthOf(t.at))]);
+    const s = new Set<string>([monthOf(Date.now()), ...Object.keys(statements), ...txs.map(t => monthOf(t.at)), ...bills.map(b => monthOf(b.at))]);
     return [...s].sort();
-  }, [statements, txs]);
+  }, [statements, txs, bills]);
   const [month, setMonth] = useState(months[months.length - 1]);
   const [tab, setTab] = useState<'keluar' | 'mutasi'>('keluar');
   const [q, setQ] = useState('');
@@ -45,6 +46,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [allBills, setAllBills] = useState(false);
 
   const st = statements[month];
   const monthTx = useMemo(() => txs.filter(t => t.ok && monthOf(t.at) === month), [txs, month]);
@@ -52,6 +54,13 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   const stOut = st?.rows.filter(r => r.dir === 'out') ?? [];
   const emailOut = sum(monthTx, t => t.amount);
   const inSum = st ? st.summary.inSum : null;
+  // Siggy split bills: friends paying the owner back. Already inside the
+  // e-statement's money in when there is one, so never added on top of it.
+  const monthBills = bills.filter(b => monthOf(b.at) === month).sort((a, b) => b.at - a.at);
+  const billPeople = monthBills.flatMap(b => b.people);
+  const billPaid = sum(billPeople.filter(p => p.paid), p => p.amount);
+  const billUnpaid = sum(billPeople.filter(p => !p.paid), p => p.amount);
+  const billPayers = groupSum(billPeople.filter(p => p.paid), p => p.name, p => p.amount).slice(0, 6);
   const outSum = st ? st.summary.outSum : emailOut;
 
   const categories = useMemo(() => [...new Set(txs.map(t => t.category).filter(Boolean) as string[])].sort(), [txs]);
@@ -65,7 +74,8 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   const chart = months.slice(-12).map(k => {
     const s = statements[k];
     const eOut = sum(txs.filter(t => t.ok && monthOf(t.at) === k), t => t.amount);
-    return { k, in: s ? s.summary.inSum : 0, out: s ? s.summary.outSum : eOut, full: !!s };
+    const bIn = sum(bills.filter(b => monthOf(b.at) === k).flatMap(b => b.people).filter(p => p.paid), p => p.amount);
+    return { k, in: s ? s.summary.inSum : bIn, out: s ? s.summary.outSum : eOut, full: !!s };
   });
   const chartMax = Math.max(1, ...chart.map(c => Math.max(c.in, c.out)));
 
@@ -127,8 +137,15 @@ export default function FinanceView({ data }: { data: FinanceData }) {
 
       {/* Stats */}
       <section className="inv-rise inv-rise-2 mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <Stat label="Masuk" value={inSum == null ? '—' : rp(inSum)} tone="emerald"
-          hint={inSum == null ? 'Belum ada e-statement bulan ini' : `${st!.summary.inCount} transaksi · e-statement`} />
+        {inSum != null ? (
+          <Stat label="Masuk" value={rp(inSum)} tone="emerald"
+            hint={`${st!.summary.inCount} transaksi · e-statement${billPaid ? ` · ${rp(billPaid)} dari tagihan Siggy` : ''}`} />
+        ) : billPaid ? (
+          <Stat label="Masuk (sebagian)" value={rp(billPaid)} tone="emerald"
+            hint="Dari tagihan Siggy yang udah dibayar. Transfer lain nunggu e-statement." />
+        ) : (
+          <Stat label="Masuk" value="—" tone="emerald" hint="Belum ada e-statement bulan ini" />
+        )}
         <Stat label="Keluar" value={rp(outSum)} tone="rose"
           hint={st ? `${st.summary.outCount} transaksi · e-statement` : `${monthTx.length} transaksi · email myBCA saja`} />
         <Stat label="Selisih" value={net == null ? '—' : `${net >= 0 ? '+' : '−'}${rp(Math.abs(net))}`} tone={net == null ? 'default' : net >= 0 ? 'emerald' : 'rose'}
@@ -142,7 +159,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
           <div className="flex items-center gap-3 text-[11px] text-text-secondary">
             <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-sm bg-emerald-400" /> Masuk</span>
             <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-sm bg-rose-400" /> Keluar</span>
-            <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-sm border border-dashed border-rose-400/70" /> Cuma email</span>
+            <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-sm border border-dashed border-white/50" /> Belum ada e-statement</span>
           </div>
         </div>
         <div className="mt-4 flex h-44 items-end gap-1.5 sm:gap-2.5">
@@ -150,7 +167,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
             <button key={c.k} onClick={() => setMonth(c.k)} title={`${monthLabel(c.k, true)}: masuk ${rp(c.in)}, keluar ${rp(c.out)}`}
               className={`group flex h-full min-w-0 flex-1 flex-col justify-end rounded-lg px-0.5 pb-1 transition ${c.k === month ? 'bg-white/[0.07]' : 'hover:bg-white/[0.04]'}`}>
               <div className="flex h-full items-end justify-center gap-0.5 sm:gap-1">
-                <div className="w-1/2 max-w-[18px] rounded-t bg-emerald-400/90" style={{ height: `${(c.in / chartMax) * 100}%` }} />
+                <div className={`w-1/2 max-w-[18px] rounded-t ${c.full ? 'bg-emerald-400/90' : 'border border-b-0 border-dashed border-emerald-400/70 bg-emerald-400/15'}`} style={{ height: `${(c.in / chartMax) * 100}%` }} />
                 <div className={`w-1/2 max-w-[18px] rounded-t ${c.full ? 'bg-rose-400/90' : 'border border-b-0 border-dashed border-rose-400/70 bg-rose-400/15'}`} style={{ height: `${(c.out / chartMax) * 100}%` }} />
               </div>
               <span className={`mt-1.5 truncate text-center text-[10px] ${c.k === month ? 'font-bold text-text-primary' : 'text-text-secondary'}`}>{monthLabel(c.k)}</span>
@@ -182,13 +199,55 @@ export default function FinanceView({ data }: { data: FinanceData }) {
             </>
           )}
         </Card>
-        <Card title="Masuk paling gede dari" aside="e-statement">
-          {!st ? <Empty>Kirim PDF e-statement {monthLabel(month, true)} ke DM Siggy.</Empty> : <Ranked rows={topIn} tone="emerald" />}
+        <Card title="Masuk paling gede dari" aside={st ? 'e-statement' : 'tagihan Siggy'}>
+          {st ? <Ranked rows={topIn} tone="emerald" />
+            : billPayers.length ? <Ranked rows={billPayers} tone="emerald" />
+            : <Empty>Kirim PDF e-statement {monthLabel(month, true)} ke DM Siggy.</Empty>}
         </Card>
         <Card title="Keluar paling gede ke" aside="email myBCA">
           {topOut.length === 0 ? <Empty>Belum ada transaksi.</Empty> : <Ranked rows={topOut} tone="rose" />}
         </Card>
       </section>
+
+      {/* Siggy split bills */}
+      {monthBills.length > 0 && (
+        <section className="inv-card mt-4 rounded-2xl">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-white/5 p-3 sm:p-4">
+            <h2 className="text-sm font-bold">Tagihan Siggy <span className="ml-1 font-normal text-text-secondary">{monthBills.length}</span></h2>
+            <p className="text-xs text-text-secondary">
+              Dibayar balik <b className="text-emerald-300">{rp(billPaid)}</b>
+              {billUnpaid > 0 && <> · belum <b className="text-amber-300">{rp(billUnpaid)}</b></>}
+              <span className="hidden sm:inline"> · bagian lu gak diitung</span>
+            </p>
+          </div>
+          <ul className="divide-y divide-white/5">
+            {(allBills ? monthBills : monthBills.slice(0, 6)).map(b => {
+              const paid = sum(b.people.filter(p => p.paid), p => p.amount);
+              const total = sum(b.people, p => p.amount);
+              const owing = b.people.filter(p => !p.paid);
+              return (
+                <li key={b.id} className="flex items-center gap-3 px-3 py-2.5 sm:px-4">
+                  <div className="w-12 shrink-0 text-center"><p className="text-xs font-bold">{dayLabel(b.at)}</p></div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold">{b.title}</p>
+                    <p className="truncate text-xs text-text-secondary">
+                      {owing.length ? `Belum: ${owing.map(p => `${p.name} ${rpShort(p.amount)}`).join(', ')}` : `${b.people.length} orang, lunas semua`}
+                    </p>
+                  </div>
+                  <p className={`shrink-0 text-right text-sm font-bold tabular-nums ${owing.length ? 'text-amber-300' : 'text-emerald-300'}`}>
+                    +{rpShort(paid)}{owing.length ? <span className="font-normal text-text-secondary">/{rpShort(total)}</span> : null}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+          {monthBills.length > 6 && (
+            <button onClick={() => setAllBills(v => !v)} className="w-full border-t border-white/5 py-2.5 text-xs font-bold text-text-secondary hover:text-text-primary">
+              {allBills ? 'Ringkas' : `Lihat semua ${monthBills.length} tagihan`}
+            </button>
+          )}
+        </section>
+      )}
 
       {/* Transactions */}
       <section className="inv-card mt-4 rounded-2xl">
