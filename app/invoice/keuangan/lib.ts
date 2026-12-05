@@ -5,7 +5,9 @@ export type StRow = { at: number; dir: 'in' | 'out'; amount: number; desc: strin
 export type Statement = { summary: { opening?: number; inSum: number; inCount: number; outSum: number; outCount: number; closing?: number }; rows: StRow[] };
 // Siggy split bills the owner created; his own share is already left out.
 export type Bill = { id: string; at: number; title: string; people: { name: string; amount: number; paid: boolean }[] };
-export type FinanceData = { lastSyncMs: number; txs: Tx[]; statements: Record<string, Statement>; siggy?: Bill[] };
+// Floor estimate of the balance now (see estimateBalance in the bot).
+export type Estimate = { asOf: string; closing: number; salary: { payer: string; amount: number; months: string[]; total: number } | null; siggyIn: number; out: number; outCount: number; estimate: number };
+export type FinanceData = { lastSyncMs: number; txs: Tx[]; statements: Record<string, Statement>; siggy?: Bill[]; estimate?: Estimate | null };
 
 // The bot's local HTTP server; same host as BOT_REFRESH_URL (see ../page.tsx).
 export function botUrl(pathname: string) {

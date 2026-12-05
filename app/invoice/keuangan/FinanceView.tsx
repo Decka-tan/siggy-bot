@@ -49,6 +49,8 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [allBills, setAllBills] = useState(false);
+  const [showEst, setShowEst] = useState(false);
+  const est = data.estimate;
 
   const st = statements[month];
   const monthTx = useMemo(() => txs.filter(t => t.ok && monthOf(t.at) === month), [txs, month]);
@@ -144,8 +146,30 @@ export default function FinanceView({ data }: { data: FinanceData }) {
         </div>
       </header>
 
+      {/* Balance now, estimated from the last e-statement */}
+      {est && (
+        <section className="inv-rise mt-8 rounded-2xl bg-white/[0.04] p-4 sm:p-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+            <p className="text-xs text-text-secondary">Saldo sekarang, perkiraan paling nggak</p>
+            <button onClick={() => setShowEst(v => !v)} className="text-xs font-semibold text-accent">{showEst ? 'Tutup' : 'Hitungannya'}</button>
+          </div>
+          <p className="mt-1 text-3xl font-semibold tracking-[-0.03em] tabular-nums">{rp(est.estimate)}</p>
+          {showEst && (
+            <dl className="mt-4 space-y-1.5 border-t border-white/[0.07] pt-4 text-sm">
+              <EstRow label={`Saldo akhir ${monthLabel(est.asOf, true)} (e-statement)`} value={rp(est.closing)} />
+              {est.salary && est.salary.total > 0 && <EstRow label={`Gaji ${est.salary.months.map(k => monthLabel(k, true)).join(', ')} (${est.salary.payer}, dianggap udah masuk)`} value={`+${rp(est.salary.total)}`} tone="in" />}
+              {est.siggyIn > 0 && <EstRow label="Tagihan Siggy yang udah dibayar" value={`+${rp(est.siggyIn)}`} tone="in" />}
+              <EstRow label={`Keluar myBCA (${est.outCount} transaksi)`} value={`−${rp(est.out)}`} />
+              <p className="pt-2 text-xs leading-relaxed text-text-secondary">
+                Transfer masuk lain gak dikirim BCA lewat email, jadi saldo asli biasanya lebih gede dari ini. Gesek debit & ATM (biasanya &lt; Rp600 rb sebulan) juga belum keitung. Angka pastinya muncul pas e-statement bulan ini dikirim.
+              </p>
+            </dl>
+          )}
+        </section>
+      )}
+
       {/* Hero: what went out this month, then money in and the difference */}
-      <section className="inv-rise inv-rise-2 mt-12 sm:mt-16">
+      <section className="inv-rise inv-rise-2 mt-12">
         <p className="text-sm text-text-secondary">Keluar {monthLabel(month, true)}</p>
         <p className="mt-1 text-[44px] font-bold leading-none tracking-[-0.035em] tabular-nums sm:text-6xl">{rp(outSum)}</p>
         <p className="mt-3 text-sm text-text-secondary">
@@ -414,5 +438,14 @@ function Initial({ name, size = 36 }: { name: string; size?: number }) {
       style={{ width: size, height: size, fontSize: size * 0.42, background: `${color}26`, color, boxShadow: `inset 0 0 0 1px ${color}40` }}>
       {(name.trim().replace(/^(PT|CV)\.?\s+/i, '')[0] || '?').toUpperCase()}
     </span>
+  );
+}
+
+function EstRow({ label, value, tone }: { label: string; value: string; tone?: 'in' }) {
+  return (
+    <div className="flex items-baseline justify-between gap-4">
+      <dt className="min-w-0 text-text-secondary">{label}</dt>
+      <dd className={`shrink-0 tabular-nums ${tone === 'in' ? 'text-emerald-300' : ''}`}>{value}</dd>
+    </div>
   );
 }

@@ -422,6 +422,14 @@ function recapText(kind) {
       '',
     );
   }
+  const est = end > Date.now() ? estimateBalance() : null;
+  if (est) {
+    lines.push(
+      `**Saldo sekarang, perkiraan paling nggak: ${rp(est.estimate)}**`,
+      `-# Saldo akhir ${est.asOf} ${rp(est.closing)}${est.salary?.total ? ` + gaji ${rp(est.salary.total)}` : ''}${est.siggyIn ? ` + tagihan Siggy ${rp(est.siggyIn)}` : ''} − myBCA ${rp(est.out)}. Transfer masuk lain belum keliatan, jadi saldo asli biasanya lebih gede.`,
+      '',
+    );
+  }
   lines.push(stRows.length
     ? '-# E-statement = angka resmi BCA. Data email cuma uang keluar lewat myBCA.'
     : '-# Belum ada e-statement buat periode ini, jadi cuma uang keluar lewat myBCA. Uang masuk & gesek debit baru keliatan setelah PDF e-statement dikirim ke sini.');
@@ -576,11 +584,59 @@ function billSums(bills) {
   return { paid, unpaid, paidN, unpaidN };
 }
 
+/**
+ * Balance right now, estimated: last e-statement closing balance, plus the
+ * salary expected since then, plus Siggy repayments since then, minus myBCA
+ * spending since then. Debit card, ATM and other transfers in are not seen
+ * until the next e-statement, so this is a guide, not the bank's number.
+ *
+ * Salary = the party that sent >= Rp3 jt in the most months. It lands around
+ * the 1st; a payment dated the 25th or later counts for the next month.
+ */
+function estimateBalance(now = Date.now(), ledger = loadLedger(), bills = siggyBills()) {
+  const keys = Object.keys(ledger.statements || {}).sort();
+  if (!keys.length) return null;
+  const lastKey = keys[keys.length - 1];
+  const last = ledger.statements[lastKey];
+  if (last.summary?.closing == null) return null;
+  const WIBMS = 7 * 3600 * 1000;
+  const ym = (ms) => new Date(ms + WIBMS).toISOString().slice(0, 7);
+  const dayOf = (ms) => new Date(ms + WIBMS).getUTCDate();
+  const nextKey = (k) => { const [y, m] = k.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
+  const startOf = (k) => { const [y, m] = k.split('-').map(Number); return Date.UTC(y, m - 1, 1) - WIBMS; };
+  const since = startOf(nextKey(lastKey));
+
+  // Salary payer and the month each payment is for.
+  const big = keys.flatMap((k) => ledger.statements[k].rows.filter((r) => r.dir === 'in' && r.amount >= 3e6));
+  const monthsBy = new Map();
+  for (const r of big) {
+    const forMonth = dayOf(r.at) >= 25 ? nextKey(ym(r.at)) : ym(r.at);
+    if (!monthsBy.has(r.party)) monthsBy.set(r.party, new Map());
+    monthsBy.get(r.party).set(forMonth, r);
+  }
+  const [payer, paid] = [...monthsBy.entries()].sort((a, b) => b[1].size - a[1].size)[0] || [];
+  let salary = null;
+  if (payer && paid.size >= 3) {
+    const latest = [...paid.values()].sort((a, b) => b.at - a.at)[0];
+    const expected = [];
+    for (let k = nextKey(lastKey); startOf(k) <= now; k = nextKey(k)) if (!paid.has(k)) expected.push(k);
+    salary = { payer, amount: latest.amount, months: expected, total: latest.amount * expected.length };
+  }
+
+  const outRows = ledger.txs.filter((t) => t.ok && t.at >= since && t.at <= now);
+  const out = outRows.reduce((s, t) => s + t.amount, 0);
+  const siggyIn = billSums(bills.filter((b) => b.at >= since && b.at <= now)).paid;
+  const estimate = last.summary.closing + (salary?.total || 0) + siggyIn - out;
+  return { asOf: lastKey, closing: last.summary.closing, salary, siggyIn, out, outCount: outRows.length, estimate };
+}
+
 /** What the web page needs: no account digits, no Gmail/Discord bookkeeping. */
 function webData() {
   const ledger = loadLedger();
+  const siggy = siggyBills();
   return {
-    siggy: siggyBills(),
+    estimate: estimateBalance(Date.now(), ledger, siggy),
+    siggy,
     lastSyncMs: ledger.lastSyncMs,
     txs: ledger.txs.map(({ id, at, type, payee, amount, ok, remarks, category }) => ({ id, at, type, payee, amount, ok, remarks, category })),
     statements: Object.fromEntries(Object.entries(ledger.statements || {}).map(([k, s]) => [k, { summary: s.summary, rows: s.rows }])),
@@ -607,7 +663,7 @@ async function sendMonthlyRecap(client) {
 
 module.exports = {
   enabled, sync, pollAndNotify, handleOwnerDM, sendDailyRecap, sendMonthlyRecap,
-  recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner,
+  recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner, estimateBalance,
   // exported for tests
   htmlToText, fields, parseAmount, parseWibDate, parseEmail, wibRange, txLine,
   _listIds: listIds, _fetchMessage: fetchMessage,
