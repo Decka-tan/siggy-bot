@@ -21,6 +21,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const estatement = require('./bca-estatement.cjs');
 
 const LEDGER_FILE = path.join(__dirname, '..', 'data', 'bca-ledger.enc');
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
@@ -44,7 +45,19 @@ function enabled() {
 // ============ LEDGER (encrypted JSON) ============
 
 function emptyLedger() {
-  return { version: 1, lastSyncMs: 0, txs: [], categoryByPayee: {}, dmToTx: {} };
+  // statements: { 'YYYY-MM': { account4, importedAt, summary, rows: [{ at, dir, amount, desc, party }] } }
+  return { version: 1, lastSyncMs: 0, txs: [], categoryByPayee: {}, dmToTx: {}, statements: {} };
+}
+
+/**
+ * Load → mutate → save with no await in between, so two async jobs (mail sync,
+ * a DM command, a statement import) never overwrite each other's writes.
+ */
+function updateLedger(mutate) {
+  const ledger = loadLedger();
+  const out = mutate(ledger);
+  saveLedger(ledger);
+  return out;
 }
 
 function loadLedger() {
@@ -274,33 +287,41 @@ async function sync() {
   if (syncing) return [];
   syncing = true;
   try {
-    const ledger = loadLedger();
-    const firstRun = !ledger.lastSyncMs;
+    const snap = loadLedger();
+    const firstRun = !snap.lastSyncMs;
+    const startedAt = Date.now();
     const after = firstRun
-      ? Math.floor(Date.now() / 1000) - BACKFILL_DAYS * 86400
-      : Math.floor(ledger.lastSyncMs / 1000) - 2 * 86400; // overlap, dedupe by id
-    const known = new Set(ledger.txs.map((t) => t.id));
+      ? Math.floor(startedAt / 1000) - BACKFILL_DAYS * 86400
+      : Math.floor(snap.lastSyncMs / 1000) - 2 * 86400; // overlap, dedupe by id
+    const known = new Set(snap.txs.map((t) => t.id));
     const ids = (await listIds(after)).filter((id) => !known.has(id));
+    const fresh = [];
     let skipped = 0;
     for (const id of ids.reverse()) { // oldest first
       const row = parseEmail(await fetchMessage(id));
       if (row.skip) { skipped++; console.warn(`[BCA] skipped ${id}: ${row.skip}`); continue; }
-      row.category = ledger.categoryByPayee[payeeKey(row.payee)] || null;
       if (firstRun) row.notified = true;
-      ledger.txs.push(row);
+      fresh.push(row);
     }
-    ledger.txs.sort((a, b) => a.at - b.at);
-    ledger.lastSyncMs = Date.now();
-    saveLedger(ledger);
     if (ids.length) console.log(`[BCA] synced ${ids.length - skipped} new, ${skipped} skipped${firstRun ? ' (backfill)' : ''}`);
-    return ledger.txs.filter((t) => !t.notified);
+    return updateLedger((ledger) => {
+      const have = new Set(ledger.txs.map((t) => t.id));
+      for (const row of fresh) {
+        if (have.has(row.id)) continue;
+        row.category = ledger.categoryByPayee[payeeKey(row.payee)] || null;
+        ledger.txs.push(row);
+      }
+      ledger.txs.sort((a, b) => a.at - b.at);
+      ledger.lastSyncMs = startedAt;
+      return ledger.txs.filter((t) => !t.notified);
+    });
   } finally {
     syncing = false;
   }
 }
 
 const payeeKey = (p) => String(p || '').trim().toUpperCase();
-const rp = (n) => 'Rp' + Number(n || 0).toLocaleString('id-ID');
+const rp = (n) => 'Rp' + Math.round(Number(n || 0)).toLocaleString('id-ID');
 const wib = (ms, opts) => new Date(ms).toLocaleString('id-ID', { timeZone: TZ, ...opts });
 
 function txLine(t) {
@@ -317,16 +338,15 @@ async function pollAndNotify(client) {
   const pending = await sync();
   if (!pending.length) return;
   const owner = await client.users.fetch(env().ownerId);
-  const ledger = loadLedger();
-  for (const p of pending) {
-    const t = ledger.txs.find((x) => x.id === p.id);
-    if (!t || t.notified) continue;
+  for (const t of pending) {
     const hint = t.category ? '' : '\n-# Bales pesan ini pakai `kat <nama>` buat ngasih kategori.';
     const sent = await owner.send({ content: txLine(t) + hint, allowedMentions: { parse: [] } });
-    t.notified = true;
-    ledger.dmToTx[sent.id] = t.id;
+    updateLedger((ledger) => {
+      const x = ledger.txs.find((y) => y.id === t.id);
+      if (x) x.notified = true;
+      ledger.dmToTx[sent.id] = t.id;
+    });
   }
-  saveLedger(ledger);
 }
 
 // ============ RECAP ============
@@ -339,39 +359,124 @@ function wibRange(kind, now = Date.now()) {
   if (kind === 'hari') return { start: at(y, mo, day), end: at(y, mo, day + 1), label: `hari ini (${wib(now, { day: 'numeric', month: 'short' })})` };
   if (kind === 'kemarin') return { start: at(y, mo, day - 1), end: at(y, mo, day), label: 'kemarin' };
   if (kind === 'minggu') return { start: at(y, mo, day - 6), end: at(y, mo, day + 1), label: '7 hari terakhir' };
+  const ym = /^(\d{4})-(\d{2})$/.exec(kind);
+  if (ym) {
+    const yy = +ym[1]; const mm = +ym[2] - 1;
+    return { start: at(yy, mm, 1), end: at(yy, mm + 1, 1), label: wib(at(yy, mm, 15), { month: 'long', year: 'numeric' }) };
+  }
   if (kind === 'bulanlalu') return { start: at(y, mo - 1, 1), end: at(y, mo, 1), label: wib(at(y, mo - 1, 15), { month: 'long', year: 'numeric' }) };
   return { start: at(y, mo, 1), end: at(y, mo + 1, 1), label: wib(now, { month: 'long', year: 'numeric' }) };
 }
 
+const sumBy = (rows, keyOf) => {
+  const m = new Map();
+  for (const t of rows) { const k = keyOf(t); m.set(k, (m.get(k) || 0) + t.amount); }
+  return [...m.entries()].sort((a, b) => b[1] - a[1]);
+};
+
 function recapText(kind) {
   const { start, end, label } = wibRange(kind);
-  const txs = loadLedger().txs.filter((t) => t.ok && t.at >= start && t.at < end);
-  if (!txs.length) return `📒 Rekap ${label}: belum ada transaksi keluar yang kecatet.`;
-  const total = txs.reduce((s, t) => s + t.amount, 0);
-  const by = (keyOf) => {
-    const m = new Map();
-    for (const t of txs) { const k = keyOf(t); m.set(k, (m.get(k) || 0) + t.amount); }
-    return [...m.entries()].sort((a, b) => b[1] - a[1]);
-  };
-  const cats = by((t) => t.category || 'belum dikategoriin');
-  const payees = by((t) => t.payee).slice(0, 5);
-  const lines = [
-    `📒 **Rekap ${label}** · keluar **${rp(total)}** dari ${txs.length} transaksi`,
-    '',
-    '**Per kategori**',
-    ...cats.map(([k, v]) => `- ${k}: ${rp(v)}`),
-    '',
-    '**Paling gede ke**',
-    ...payees.map(([k, v]) => `- ${k}: ${rp(v)}`),
-    '',
-    '-# Cuma uang keluar lewat myBCA + tarik tunai myBCA. Uang masuk & gesek debit gak ada emailnya dari BCA.',
-  ];
-  return lines.join('\n');
+  const ledger = loadLedger();
+  const txs = ledger.txs.filter((t) => t.ok && t.at >= start && t.at < end);
+  const stRows = Object.values(ledger.statements || {}).flatMap((s) => s.rows).filter((r) => r.at >= start && r.at < end);
+  const stIn = stRows.filter((r) => r.dir === 'in');
+  const stOut = stRows.filter((r) => r.dir === 'out');
+  if (!txs.length && !stRows.length) return `📒 Rekap ${label}: belum ada transaksi yang kecatet.`;
+
+  const lines = [`📒 **Rekap ${label}**`, ''];
+  if (stRows.length) {
+    const inSum = stIn.reduce((s, r) => s + r.amount, 0);
+    const outSum = stOut.reduce((s, r) => s + r.amount, 0);
+    const net = inSum - outSum;
+    lines.push(
+      '**Menurut e-statement BCA** (lengkap, termasuk uang masuk & gesek debit)',
+      `- Masuk: **${rp(inSum)}** dari ${stIn.length} transaksi`,
+      `- Keluar: **${rp(outSum)}** dari ${stOut.length} transaksi`,
+      `- Selisih: **${net >= 0 ? '+' : '-'}${rp(Math.abs(net))}**`,
+      '',
+      '**Masuk paling gede dari**',
+      ...sumBy(stIn, (r) => r.party).slice(0, 5).map(([k, v]) => `- ${k}: ${rp(v)}`),
+      '',
+    );
+  }
+  if (txs.length) {
+    const total = txs.reduce((s, t) => s + t.amount, 0);
+    lines.push(
+      `**Keluar lewat myBCA (dari email)** · **${rp(total)}** dari ${txs.length} transaksi`,
+      '',
+      '**Per kategori**',
+      ...sumBy(txs, (t) => t.category || 'belum dikategoriin').map(([k, v]) => `- ${k}: ${rp(v)}`),
+      '',
+      '**Paling gede ke**',
+      ...sumBy(txs, (t) => t.payee).slice(0, 5).map(([k, v]) => `- ${k}: ${rp(v)}`),
+      '',
+    );
+  }
+  lines.push(stRows.length
+    ? '-# E-statement = angka resmi BCA. Data email cuma uang keluar lewat myBCA.'
+    : '-# Belum ada e-statement buat periode ini, jadi cuma uang keluar lewat myBCA. Uang masuk & gesek debit baru keliatan setelah PDF e-statement dikirim ke sini.');
+  return lines.join('\n').slice(0, 1990);
+}
+
+// ============ E-STATEMENT IMPORT ============
+
+const MONTH_WORDS = {
+  jan: 1, januari: 1, january: 1, feb: 2, februari: 2, february: 2, mar: 3, maret: 3, march: 3,
+  apr: 4, april: 4, mei: 5, may: 5, jun: 6, juni: 6, june: 6, jul: 7, juli: 7, july: 7,
+  agu: 8, agt: 8, agustus: 8, aug: 8, august: 8, sep: 9, september: 9, okt: 10, oktober: 10,
+  oct: 10, october: 10, nov: 11, november: 11, des: 12, desember: 12, dec: 12, december: 12,
+};
+
+/** "nov", "november 2025", "2026-11", "11/2026" → "YYYY-MM" (current year by default). */
+function monthKey(s) {
+  const t = s.toLowerCase().trim();
+  let m = /^(\d{4})-(\d{1,2})$/.exec(t);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}`;
+  m = /^(\d{1,2})\/(\d{4})$/.exec(t);
+  if (m) return `${m[2]}-${m[1].padStart(2, '0')}`;
+  m = /^([a-z]+)(?:\s+(\d{4}))?$/.exec(t);
+  if (m && MONTH_WORDS[m[1]]) {
+    const y = m[2] || new Date(Date.now() + 7 * 3600e3).getUTCFullYear();
+    return `${y}-${String(MONTH_WORDS[m[1]]).padStart(2, '0')}`;
+  }
+  return null;
+}
+
+const isPdf = (a) => a.contentType === 'application/pdf' || /\.pdf$/i.test(a.name || '');
+
+/** Parse every PDF on the message, store the ones whose totals match BCA's own summary. */
+async function importStatements(message) {
+  const out = [];
+  for (const a of [...message.attachments.values()].filter(isPdf)) {
+    let st;
+    try {
+      const buf = Buffer.from(await (await fetch(a.url)).arrayBuffer());
+      st = await estatement.parseStatement(buf);
+    } catch (e) {
+      out.push(`❌ ${a.name}: gak bisa dibaca (${/password/i.test(e.message) ? 'PDF-nya dikunci password' : e.message.slice(0, 80)})`);
+      continue;
+    }
+    if (!st.year || !st.month) { out.push(`❌ ${a.name}: bukan e-statement BCA yang Siggy kenal`); continue; }
+    const key = `${st.year}-${String(st.month).padStart(2, '0')}`;
+    const lbl = wib(Date.UTC(st.year, st.month - 1, 15), { month: 'short', year: 'numeric' });
+    if (!st.check.ok) { out.push(`❌ ${lbl}: angka gak cocok sama ringkasan BCA, gak disimpen (${st.check.problems.join('; ')})`); continue; }
+    const at = (d) => Date.UTC(st.year, st.month - 1, d) - 7 * 3600e3; // WIB midnight
+    const rows = st.rows.map((r) => ({ at: at(r.day), dir: r.dir, amount: r.amount, desc: r.desc, party: r.party }));
+    const replaced = updateLedger((ledger) => {
+      ledger.statements ||= {};
+      const had = Boolean(ledger.statements[key]);
+      ledger.statements[key] = { account4: st.account4, importedAt: Date.now(), summary: st.summary, rows };
+      return had;
+    });
+    out.push(`📄 ${lbl}: masuk ${rp(st.summary.inSum)} (${st.summary.inCount}) · keluar ${rp(st.summary.outSum)} (${st.summary.outCount}) · cocok sama ringkasan BCA ✅${replaced ? ' (gantiin yang lama)' : ''}`);
+  }
+  return out;
 }
 
 // ============ DM COMMANDS ============
 
-const RECAP_RE = /^rekap(?:\s+(hari|hari ini|kemarin|minggu|bulan|bulan ini|bulan lalu|bulanlalu))?\s*$/i;
+const RECAP_RE = /^rekap(?:\s+(.+?))?\s*$/i;
+const RECAP_WORDS = new Set(['hari', 'kemarin', 'minggu', 'bulan', 'bulanlalu']);
 const CAT_RE = /^kat(?:egori)?\s+(.{1,40})$/i;
 
 /**
@@ -382,9 +487,19 @@ async function handleOwnerDM(message) {
   if (!enabled() || message.author.id !== env().ownerId) return false;
   const text = (message.content || '').trim();
 
+  if ([...message.attachments.values()].some(isPdf)) {
+    await message.channel.sendTyping().catch(() => {});
+    const lines = await importStatements(message);
+    await message.reply({ content: lines.join('\n').slice(0, 1990) || 'Gak ada PDF yang kebaca.', allowedMentions: { parse: [] } });
+    return true;
+  }
+
   const r = text.match(RECAP_RE);
   if (r) {
-    const k = (r[1] || 'bulan').toLowerCase().replace(/\s+/g, '').replace('hariini', 'hari').replace('bulanini', 'bulan');
+    const arg = (r[1] || 'bulan').toLowerCase().trim();
+    const word = arg.replace(/\s+/g, '').replace('hariini', 'hari').replace('bulanini', 'bulan');
+    const k = RECAP_WORDS.has(word) ? word : monthKey(arg);
+    if (!k) return false;
     await message.reply({ content: recapText(k), allowedMentions: { parse: [] } });
     return true;
   }
@@ -429,7 +544,7 @@ async function sendMonthlyRecap(client) {
 
 module.exports = {
   enabled, sync, pollAndNotify, handleOwnerDM, sendDailyRecap, sendMonthlyRecap,
-  recapText, loadLedger,
+  recapText, loadLedger, importStatements, monthKey,
   // exported for tests
   htmlToText, fields, parseAmount, parseWibDate, parseEmail, wibRange, txLine,
   _listIds: listIds, _fetchMessage: fetchMessage,
