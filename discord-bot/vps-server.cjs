@@ -1970,6 +1970,7 @@ function takeReplySlot(userId) {
 
 const gifCollection = require('./utils/gif-collection.cjs');
 const CARD_DROP_CHANNEL = '1575118797596266516'; // #siggy-spam
+const COLLECTION_GIF_CHANCE = 1 / 10;
 
 async function replyKekKeong(channelOrId, messageId, { reply, gifs, folder } = KEK_KEONG, user = {}) {
   if (thanksReplied.has(messageId)) return;
@@ -1984,7 +1985,9 @@ async function replyKekKeong(channelOrId, messageId, { reply, gifs, folder } = K
       }
       return;
     }
-    const gif = gifs.length && Math.random() < REPLY_GIF_CHANCE ? gifs[Math.floor(Math.random() * gifs.length)] : null;
+    // In #siggy-spam every GIF goes into a collection, so GIFs are rarer there (Daffa, 7 Dec 2026).
+    const gifChance = channel.id === CARD_DROP_CHANNEL ? COLLECTION_GIF_CHANCE : REPLY_GIF_CHANCE;
+    const gif = gifs.length && Math.random() < gifChance ?gifs[Math.floor(Math.random() * gifs.length)] : null;
     const gifName = gif ? require('path').basename(gif) : null;
     // Every GIF shown in #siggy-spam goes into the person's collection
     // (utils/gif-collection.cjs has the rules); elsewhere the GIF is just a reply.
@@ -1997,8 +2000,11 @@ async function replyKekKeong(channelOrId, messageId, { reply, gifs, folder } = K
         `kamu pemenang bulan ini, makan siang berikutnya di invoice Daffa gratis \u{1F371}`;
     } else if (card?.kind === 'full') {
       content = `\u{1F389} koleksi **${reply}** lengkap ${card.total}/${card.total}! ` +
-        `jatah makan gratis bulan ini udah diambil ${card.winner || 'orang lain'}, koleksimu disimpen. ` +
-        `bulan depan, begitu Siggy ngirim GIF lagi ke kamu, kamu yang menang`;
+        `jatah makan gratis bulan ini udah diambil ${card.winner || 'orang lain'}. ` +
+        `koleksi semua orang reset ke 0 tiap awal bulan`;
+    } else if (card?.kind === 'barred') {
+      content = `\u{1F389} koleksi **${reply}** lengkap ${card.total}/${card.total}! ` +
+        `tapi kamu udah menang bulan lalu, jadi bulan ini gak bisa menang lagi. koleksi reset ke 0 tiap awal bulan`;
     } else if (card?.kind === 'new') {
       content = `✨ GIF baru masuk koleksi: **${reply}** ${card.count}/${card.total}`;
     }

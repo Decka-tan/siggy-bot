@@ -8,12 +8,13 @@
  * 3. One winner per month (WIB): the first person to complete 10/10 in any
  *    category. Their share on the next lunch invoice Daffa creates in
  *    #invoice-makan-siang is marked paid, and that category starts over at 0.
- * 4. Completing while the month already has a winner keeps the 10/10. In a later
- *    month the first such person Siggy sends any GIF to becomes that month's winner.
+ * 4. (7 Dec 2026) Every collection resets to 0 at the start of each month (WIB);
+ *    nothing carries over. Last month's winner can't win this month but still collects.
+ *    In #siggy-spam a reply carries a GIF 1 time in 10 (vps-server.cjs).
  * Cost cap: one lunch a month (~Rp13rb).
  *
  * data/gif-collection.json:
- *   { users: { <discordId>: { username, cards: { <folder>: [gif names] }, lastCardDay,
+ *   { users: { <discordId>: { username, month, cards: { <folder>: [gif names] }, lastCardDay,
  *                             credits: [{ category, earnedAt }], redeemed: [...] } },
  *     winners: { "<YYYY-MM>": { userId, username, category, at } } }
  */
@@ -71,21 +72,31 @@ const userOf = (db, userId, username) => {
  *   { kind: 'new', category, count, total }          a GIF they didn't have yet
  *   { kind: 'won', category, total, month }          this month's free lunch is theirs
  *   { kind: 'full', category, total, winner }        10/10, but the month is taken
+ *   { kind: 'barred', category, total }               10/10, but they won last month
  */
+const prevMonth = (month) => {
+  const [y, m] = month.split('-').map(Number);
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+};
+
 function applyGif(db, { userId, username, category, gifName, total, at = Date.now() }) {
   db.winners ||= {};
+  const month = wib(at).slice(0, 7);
   const u = userOf(db, userId, username);
+  // Monthly reset. Records from before the reset have no month: they count as now.
+  if (u.month && u.month !== month) u.cards = {};
+  u.month = month;
   const have = (u.cards[category] ||= []);
   const isNew = !have.includes(gifName);
   if (isNew) {
     have.push(gifName);
     u.lastCardDay = wib(at).slice(0, 10);
   }
-  const month = wib(at).slice(0, 7);
+  const barred = db.winners[prevMonth(month)]?.userId === userId;
   // A full set in any category, the one just finished first.
   const fullCat = [category, ...Object.keys(u.cards).filter((c) => c !== category)]
     .find((c) => (u.cards[c] || []).length >= (c === category ? total : sizeOf(c) || total));
-  if (fullCat && !db.winners[month]) {
+  if (fullCat && !db.winners[month] && !barred) {
     const size = u.cards[fullCat].length;
     db.winners[month] = { userId, username: u.username, category: fullCat, at };
     u.credits.push({ category: fullCat, earnedAt: at });
@@ -93,7 +104,10 @@ function applyGif(db, { userId, username, category, gifName, total, at = Date.no
     return { kind: 'won', category: fullCat, total: size, month };
   }
   if (!isNew) return null;
-  if (have.length >= total) return { kind: 'full', category, total, winner: db.winners[month]?.username || null };
+  if (have.length >= total) {
+    if (barred && !db.winners[month]) return { kind: 'barred', category, total };
+    return { kind: 'full', category, total, winner: db.winners[month]?.username || null };
+  }
   return { kind: 'new', category, count: have.length, total };
 }
 
