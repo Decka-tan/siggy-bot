@@ -83,8 +83,9 @@ function applyGif(db, { userId, username, category, gifName, total, at = Date.no
   db.winners ||= {};
   const month = wib(at).slice(0, 7);
   const u = userOf(db, userId, username);
-  // Monthly reset. Records from before the reset have no month: they count as now.
-  if (u.month && u.month !== month) u.cards = {};
+  // Monthly reset. Records from before 7 Dec 2026 have no month: use their last GIF day.
+  const had = u.month || (u.lastCardDay || '').slice(0, 7);
+  if (had && had !== month) u.cards = {};
   u.month = month;
   const have = (u.cards[category] ||= []);
   const isNew = !have.includes(gifName);
