@@ -15,7 +15,7 @@
  * so it counts as manual.
  */
 
-const STANDARD = ['Makan', 'Jajan & Kopi', 'Transport', 'Belanja', 'Tagihan & Pulsa', 'Langganan & Digital', 'Transfer'];
+const STANDARD = ['Makan', 'Jajan & Kopi', 'Transport', 'Belanja', 'Tagihan & Pulsa', 'Langganan & Digital', 'Lifestyle', 'Transfer'];
 const STANDARD_BY_LOWER = new Map(STANDARD.map((c) => [c.toLowerCase(), c]));
 
 /**
@@ -63,6 +63,11 @@ const RULES = [
   ['Langganan & Digital', W('netflix', 'spotify', 'youtube', 'apple', 'icloud', 'google one', 'google play', 'openai', 'chatgpt', 'anthropic', 'claude', 'cursor',
     'github', 'discord', 'nitro', 'steam', 'playstation', 'nintendo', 'cloudflare', 'vercel', 'digitalocean', 'hetzner', 'vultr', 'aws', 'namecheap',
     'porkbun', 'canva', 'figma', 'notion', 'vidio', 'disney', 'prime video')],
+  // Personal care and going out. Before food and shops: their broad words
+  // ("food", "store", "toko") would otherwise catch e.g. a hotel restaurant.
+  ['Lifestyle', W('barber', 'barbershop', 'cukur', 'pangkas', 'pangkas rambut', 'salon', 'haircut', 'hair studio', 'spa', 'massage', 'pijat', 'reflexology', 'refleksi',
+    'laundry', 'dry clean', 'dry cleaning', 'skincare', 'klinik kecantikan', 'gym', 'fitness', 'pilates', 'yoga', 'bioskop', 'cgv', 'xxi', 'cinema', 'cinepolis',
+    'karaoke', 'billiard', 'biliar', 'bowling', 'timezone', 'arcade', 'photobox', 'fotobox', 'tiket com', 'tix id', 'loket', 'konser', 'hotel', 'staycation')],
   ['Makan', W('gofood', 'grabfood', 'shopeefood', 'rumah makan', 'rm', 'warteg', 'warung nasi', 'geprek', 'nasi', 'ayam', 'bebek', 'bakmi', 'mie', 'soto',
     'bakso', 'sate', 'padang', 'ramen', 'sushi', 'udon', 'katsu', 'resto', 'restoran', 'restaurant', 'diner', 'bistro', 'pecel', 'penyetan', 'lalapan',
     'kfc', 'mcd', 'mcdonald', 'mcdonalds', 'hokben', 'solaria', 'marugame', 'yoshinoya', 'richeese', 'wingstop', 'pizza', 'burger', 'kebab', 'dimsum',
@@ -170,7 +175,7 @@ async function askLlm(items, { apiKey = process.env.OPENAI_API_KEY, model = proc
       temperature: 0,
       response_format: { type: 'json_object' },
       messages: [
-        { role: 'system', content: `You sort Indonesian bank payment merchants into spending categories. Allowed: ${STANDARD.map((c) => JSON.stringify(c)).join(', ')}. Use null when the name could be several things or is a person's name. Answer JSON {"items":[{"n":<number>,"category":<allowed or null>}]}.` },
+        { role: 'system', content: `You sort Indonesian bank payment merchants into spending categories. Allowed: ${STANDARD.map((c) => JSON.stringify(c)).join(', ')}. "Lifestyle" = personal care and going out (barber, salon, laundry, gym, cinema, karaoke, hotel). Use null when the name could be several things or is a person's name. Answer JSON {"items":[{"n":<number>,"category":<allowed or null>}]}.` },
         { role: 'user', content: list },
       ],
     }),

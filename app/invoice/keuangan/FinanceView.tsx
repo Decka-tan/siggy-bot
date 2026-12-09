@@ -32,8 +32,8 @@ function groupSum<T>(rows: T[], key: (r: T) => string, val: (r: T) => number) {
 // Pastel set from the references: lime, mint, lavender, sky, pink, peach...
 const CAT_COLORS = ['#E8FF5A', '#7DF9C6', '#B9A6FF', '#7CC8FF', '#FF9ECF', '#FFB86B', '#5EEAD4', '#F87171', '#A3E635', '#E879F9'];
 // Standard categories keep one colour each (same list as lib/bca-categorize.cjs).
-const STANDARD = ['Makan', 'Jajan & Kopi', 'Transport', 'Belanja', 'Tagihan & Pulsa', 'Langganan & Digital', 'Transfer'];
-const STD_COLORS: Record<string, string> = { Makan: '#FFB86B', 'Jajan & Kopi': '#E8FF5A', Transport: '#7CC8FF', Belanja: '#FF9ECF', 'Tagihan & Pulsa': '#B9A6FF', 'Langganan & Digital': '#5EEAD4', Transfer: '#A1A1AA' };
+const STANDARD = ['Makan', 'Jajan & Kopi', 'Transport', 'Belanja', 'Tagihan & Pulsa', 'Langganan & Digital', 'Lifestyle', 'Transfer'];
+const STD_COLORS: Record<string, string> = { Makan: '#FFB86B', 'Jajan & Kopi': '#E8FF5A', Transport: '#7CC8FF', Belanja: '#FF9ECF', 'Tagihan & Pulsa': '#B9A6FF', 'Langganan & Digital': '#5EEAD4', Lifestyle: '#F0ABFC', Transfer: '#A1A1AA' };
 const payeeKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const UNCAT = 'belum dikategoriin';
 // BCA trailer without the amount and name the row already shows:

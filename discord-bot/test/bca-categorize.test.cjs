@@ -32,6 +32,16 @@ test('layer 2 keywords', () => {
   assert.equal(c('BUDI CONTOH', 'TRSF E-BANKING DB'), 'Transfer');
   assert.equal(c('Tarik tunai', 'Tarik tunai (myBCA)'), 'Transfer');
   assert.equal(c('TOKOPEDIA', 'Transfer to BCA Virtual Account'), 'Belanja'); // merchant beats transfer
+  assert.equal(c('BARBERSHOP CONTOH'), 'Lifestyle');
+  assert.equal(c('CUKUR RAMBUT PAK DIN'), 'Lifestyle');
+  assert.equal(c('PANGKAS RAMBUT ASGAR'), 'Lifestyle');
+  assert.equal(c('GOLD GYM CONTOH'), 'Lifestyle');
+  assert.equal(c('CINEMA XXI CONTOH'), 'Lifestyle');
+  assert.equal(c('CGV GRAND'), 'Lifestyle');
+  assert.equal(c('LAUNDRY KILAT'), 'Lifestyle');
+  assert.equal(c('HOTEL CONTOH RESTAURANT'), 'Lifestyle'); // before the broad food words
+  assert.equal(c('SPAGHETTI HOUSE'), null); // "spa" only as a whole word
+  assert.ok(cat.STANDARD.includes('Lifestyle') && cat.STANDARD.length === 8);
   assert.equal(c('PT ABC XYZ'), null);
   // whole words only: no false hits inside other words
   assert.equal(c('STEAKHOUSE'), null);
