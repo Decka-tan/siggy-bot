@@ -26,7 +26,8 @@ const json = (status: number, body: unknown) =>
  * Constant-time bearer check. Hashing both sides first gives equal-length
  * buffers, so the length of the real token doesn't leak through an early exit.
  */
-export function checkBearer(header: string | null, expected: string | undefined): { ok: true } | { ok: false; status: 401 | 503 } {
+// Not a discriminated union: tsconfig has strict off, so it wouldn't narrow.
+export function checkBearer(header: string | null, expected: string | undefined): { ok: boolean; status?: 401 | 503 } {
   if (!expected || expected.trim().length < 16) return { ok: false, status: 503 };
   const m = /^Bearer\s+(\S+)\s*$/i.exec(header || '');
   if (!m) return { ok: false, status: 401 };
