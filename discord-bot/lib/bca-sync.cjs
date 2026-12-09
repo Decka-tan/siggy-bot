@@ -200,11 +200,13 @@ function createHandler(deps) {
           return reply(422, { error: result.error });
         }
         const suggestions = finance.suggestBillMatches(result.added.filter((r) => r.dir === 'in'), undefined, { nowMs: now() });
+        // One embed per match, with Lunasi/Abaikan buttons (lib/bca-suggest.cjs).
+        const suggest = deps.suggest || require('./bca-suggest.cjs');
         for (const s of suggestions) {
-          await deps.notifyOwner(finance.suggestionText(s)).catch((e) => console.error('[BCA sync] suggestion DM failed:', e.message));
+          await deps.notifyOwner(suggest.suggestionMessage(finance, s, now())).catch((e) => console.error('[BCA sync] suggestion DM failed:', e.message));
         }
         console.log(`[BCA sync] ${result.added.length} new of ${result.total} rows${result.invalid ? `, ${result.invalid} unreadable` : ''}`);
-        return reply(200, { ok: true, added: result.added.length, total: result.total, invalid: result.invalid, suggestions: suggestions.length });
+        return reply(200, { ok: true, added: result.added.length, total: result.total, invalid: result.invalid, has_balance: !!result.hasBalance, suggestions: suggestions.length });
       }).catch((e) => {
         if (e.code) return reply(e.code, { error: e.code === 413 ? 'too large' : 'bad request' });
         console.error('[BCA sync] statement failed:', e.message);

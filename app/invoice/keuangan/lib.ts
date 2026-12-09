@@ -11,7 +11,7 @@ export type Estimate = { source?: 'estimate' | 'live'; liveBalance?: number; liv
 // Rows from the myBCA agent. inStatement = an e-statement covers that month (it wins);
 // dupEmail = the email row this debit also appears as.
 export type LiveRow = { id: string; at: number; dir: 'in' | 'out'; amount: number; desc: string; party: string; pending: boolean; inStatement: boolean; dupEmail: string | null };
-export type LastLiveSync = { at: number; status: 'ok' | 'login_required' | 'error'; added: number; total?: number; message: string | null };
+export type LastLiveSync = { at: number; status: 'ok' | 'login_required' | 'error'; added: number; total?: number; hasBalance?: boolean; message: string | null };
 export type LiveSyncState = { pending: boolean; pendingReasons: string[]; lastTriggerMs: number | null; lastPollMs: number | null; agentOnline: boolean };
 export type FinanceData = { lastSyncMs: number; txs: Tx[]; statements: Record<string, Statement>; siggy?: Bill[]; estimate?: Estimate | null; live?: LiveRow[]; lastLiveSync?: LastLiveSync | null; liveSync?: LiveSyncState };
 

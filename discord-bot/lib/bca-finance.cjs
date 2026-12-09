@@ -544,7 +544,7 @@ const LIVE_KEYS = {
 };
 // Containers that legitimately hold the row list, so an empty one means "no
 // transactions in this window" rather than "format not understood".
-const LIST_KEYS = KEYSET(['transactions', 'transaction', 'mutasi', 'mutations', 'rows', 'data', 'items', 'list', 'records', 'details', 'accountStatement', 'statement', 'statements', 'transactionList', 'outputSchema', 'output_schema']);
+const LIST_KEYS = KEYSET(['transactions', 'transaction', 'mutasi', 'mutations', 'rows', 'data', 'items', 'list', 'records', 'details', 'accountStatement', 'statement', 'statements', 'transactionList', 'transaction_data', 'outputSchema', 'output_schema']);
 const CLOSING_KEYS = KEYSET(['closingBalance', 'endingBalance', 'endBalance', 'saldoAkhir', 'currentBalance', 'availableBalance', 'lastBalance']);
 
 function fieldOf(o, set) {
@@ -596,14 +596,35 @@ function liveDay(v, endKey) {
 }
 
 /** First readable party name in a BCA trailer ("TRSF E-BANKING CR 0912/FTSCY/WS95051 50000.00 BUDI SANTOSO"). */
+// myBCA's `name` is the bank's label ("TRSF E-BANKING CR", "TRANSAKSI DEBIT"),
+// the counterparty sits at the end of `trailer`:
+//   transfer: "0912/FTSCY/WS95051 50000.00 BUDI SANTOSO"
+//   QR debit: "TGL: 0912 QR 123 50000.00NAMA MERCHANT"
+const TRAILER_PARTY = [
+  /^\d{4}\/[A-Z0-9]+\/[A-Z0-9]+\s+[\d.,]+\s+(.+)$/i,
+  /^TGL:\s*\d{4}\s+QR\s+\d+\s+[\d.,]*\d\s*(.+)$/i,
+];
+const BANK_LABEL = /^(TRSF|TRANSAKSI|BI-?FAST|SETORAN|TARIK|BIAYA|BUNGA|PAJAK|KR OTOMATIS|DB OTOMATIS|SWITCHING|FLAZZ|QRIS|KARTU|BYR|PEMBAYARAN|TOP ?UP)\b/i;
+
+function partyFromTrailer(trailer) {
+  const t = String(trailer || '').replace(/\s+/g, ' ').trim();
+  for (const re of TRAILER_PARTY) {
+    const m = re.exec(t);
+    if (m && m[1].trim().length >= 2) return m[1].trim().slice(0, 80);
+  }
+  return null;
+}
+
 function partyFrom(name, trailer) {
-  if (typeof name === 'string' && name.trim()) return name.trim().replace(/\s+/g, ' ').slice(0, 80);
+  const fromTrailer = partyFromTrailer(trailer);
+  if (fromTrailer) return fromTrailer;
+  if (typeof name === 'string' && name.trim() && !BANK_LABEL.test(name.trim())) return name.trim().replace(/\s+/g, ' ').slice(0, 80);
   const lines = String(trailer || '').split(/\n+/).map((l) => l.trim()).filter(Boolean);
   for (let i = lines.length - 1; i >= 0; i--) {
     const words = lines[i].replace(/[\d.,/:-]+/g, ' ').replace(/\b(TRSF|E-?BANKING|CR|DB|KR|BIF|TRANSFER|SWITCHING|QRIS|FTSCY|FTFVA|WS\w*|TANGGAL)\b/gi, ' ').replace(/\s+/g, ' ').trim();
     if (words.length >= 3) return words.slice(0, 80);
   }
-  return (lines[0] || 'myBCA').slice(0, 80);
+  return (lines[0] || (typeof name === 'string' && name.trim()) || 'myBCA').slice(0, 80);
 }
 
 /** Every array of objects in the payload, with whether its key is a known list key. */
@@ -656,6 +677,7 @@ function parseLiveStatement(statement, { endKey, nowMs = Date.now() } = {}) {
       day, pending: !!when.pending, dir, amount: amt.value,
       desc: trailer.replace(/\n+/g, ' · ').slice(0, 200) || null,
       party: partyFrom(fieldOf(o, LIVE_KEYS.name), trailer),
+      label: typeof fieldOf(o, LIVE_KEYS.name) === 'string' ? String(fieldOf(o, LIVE_KEYS.name)).trim().slice(0, 60) : null,
       balance: bal ? (bal.negative ? -bal.value : bal.value) : null,
     });
   }
@@ -736,11 +758,15 @@ function ingestLiveStatement(payload, { nowMs = Date.now() } = {}) {
       r.at = dayStart(r.day);
     }
     live.rows = [...keep, ...rows].sort((a, b) => a.at - b.at).slice(-LIVE_MAX_ROWS);
-    if (parsed.balance != null) live.balance = { amount: parsed.balance, at: nowMs };
+    // myBCA's own balance API (sent by the agent) beats anything derived.
+    const apiBal = p.balance && typeof p.balance === 'object' ? Number(p.balance.amount) : NaN;
+    const hasApiBal = Number.isFinite(apiBal) && Math.abs(apiBal) < 1e13;
+    if (hasApiBal) live.balance = { amount: Math.round(apiBal * 100) / 100, at: nowMs, source: 'api' };
+    else if (parsed.balance != null) live.balance = { amount: parsed.balance, at: nowMs, source: 'statement' };
     if (account4) live.account4 = account4;
     ledger.live = live;
-    ledger.lastLiveSync = { at: nowMs, status: 'ok', added: added.length, total: rows.length, invalid: parsed.invalid, start, end, message: null };
-    return { added, total: rows.length, invalid: parsed.invalid, balance: parsed.balance, window: { start, end } };
+    ledger.lastLiveSync = { at: nowMs, status: 'ok', added: added.length, total: rows.length, invalid: parsed.invalid, start, end, hasBalance: hasApiBal, message: null };
+    return { added, total: rows.length, invalid: parsed.invalid, balance: hasApiBal ? apiBal : parsed.balance, hasBalance: hasApiBal, window: { start, end } };
   });
 }
 
@@ -759,7 +785,9 @@ function recordLiveSyncStatus(status, message, nowMs = Date.now()) {
  * debit matches (same amount, within a day; each email row used once).
  */
 function liveView(ledger = loadLedger()) {
-  const rows = (ledger.live?.rows || []).map((r) => ({ ...r }));
+  // Re-derive the sender from the trailer: rows stored before the trailer
+  // parser carry the bank label ("TRSF E-BANKING CR") as party.
+  const rows = (ledger.live?.rows || []).map((r) => ({ ...r, party: partyFromTrailer(r.desc) || r.party }));
   const stMonths = new Set(Object.keys(ledger.statements || {}));
   const emails = ledger.txs.filter((t) => t.ok).map((t) => ({ t, used: false }));
   for (const r of rows) {
@@ -782,7 +810,7 @@ function suggestBillMatches(credits, bills = siggyBills(), { nowMs = Date.now(),
     if (p.paid || !(p.amount > 0)) continue;
     const k = String(p.name || '').trim().toLowerCase();
     if (!owed.has(k)) owed.set(k, { name: p.name, items: [] });
-    owed.get(k).items.push({ title: b.title, id: b.id, amount: p.amount });
+    owed.get(k).items.push({ title: b.title, id: b.id, idx: p.idx, amount: p.amount });
   }
   const out = [];
   for (const c of credits) {
@@ -798,17 +826,6 @@ function suggestBillMatches(credits, bills = siggyBills(), { nowMs = Date.now(),
     if (matches.length) out.push({ credit: c, matches: matches.sort((a, b) => Number(b.nameHit) - Number(a.nameHit)).slice(0, 5) });
   }
   return out;
-}
-
-function suggestionText(s) {
-  const c = s.credit;
-  const lines = [`💰 **Masuk +${rp(c.amount)}** dari ${c.party || 'myBCA'} (${c.pending ? 'pending' : c.day}), cocok nominal sama tagihan yang belum lunas:`];
-  for (const m of s.matches) {
-    const what = m.bills.length > 1 ? `${m.bills.length} tagihan (${m.bills.map((b) => b.title).join(', ')})` : m.bills[0].title;
-    lines.push(`- ${m.name}${m.nameHit ? ' ✅ nama cocok' : ''}: ${what}`);
-  }
-  lines.push('-# Cuma saran, gak ada yang ditandai lunas. Kalau bener, lunasin manual dari invoice-nya.');
-  return lines.join('\n').slice(0, 1990);
 }
 
 const isValidSyncStatus = (s) => s === 'ok' || s === 'login_required' || s === 'error';
@@ -966,8 +983,9 @@ function siggyBills() {
       const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(i.date || ''));
       const at = m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) - 7 * 3600 * 1000 : i.createdAt;
       const people = (i.participants || [])
-        .filter((p) => String(p.userId || '') !== owner)
-        .map((p) => ({ name: p.username, amount: Number(p.amount) || 0, paid: !!p.paid }));
+        .map((p, idx) => ({ p, idx }))
+        .filter(({ p }) => String(p.userId || '') !== owner)
+        .map(({ p, idx }) => ({ name: p.username, amount: Number(p.amount) || 0, paid: !!p.paid, idx }));
       return { id: i.id, at, title: i.title || '(tanpa judul)', people };
     })
     .filter((b) => b.people.length);
@@ -1091,8 +1109,8 @@ async function sendMonthlyRecap(client) {
 module.exports = {
   enabled, sync, pollAndNotify, handleOwnerDM, sendDailyRecap, sendMonthlyRecap,
   recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner, estimateBalance, incomeCommand,
-  ingestLiveStatement, recordLiveSyncStatus, liveView, suggestBillMatches, suggestionText, siggyBills, isValidSyncStatus, syncCommandText,
-  parseLiveStatement, liveDay,
+  ingestLiveStatement, recordLiveSyncStatus, liveView, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
+  parseLiveStatement, liveDay, partyFrom, partyFromTrailer,
   // exported for tests
   htmlToText, fields, parseAmount, parseWibDate, parseEmail, wibRange, txLine,
   _listIds: listIds, _fetchMessage: fetchMessage, _updateLedger: updateLedger,

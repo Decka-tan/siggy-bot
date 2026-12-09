@@ -9,7 +9,7 @@ const { createSyncQueue, createHandler } = require('../lib/bca-sync.cjs');
 
 const OWNER = process.env.BCA_OWNER_ID;
 const today = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
-const BILLS = [{ id: 'inv1', at: Date.now(), title: 'Makan', people: [{ name: 'Alice', amount: 45000, paid: false }] }];
+const BILLS = [{ id: 'inv1', at: Date.now(), title: 'Makan', people: [{ name: 'Alice', amount: 45000, paid: false, idx: 0 }] }];
 
 function start(opts = {}) {
   const dms = [];
@@ -66,8 +66,10 @@ test('sync-statement: new credit matching an unpaid bill = one suggestion DM, no
     assert.equal(j.added, 1);
     assert.equal(j.suggestions, 1);
     assert.equal(s.dms.length, 1);
-    assert.match(s.dms[0], /Alice/);
-    assert.match(s.dms[0], /gak ada yang ditandai lunas/);
+    const embed = s.dms[0].embeds[0];
+    assert.equal(embed.fields.find((f) => f.name === 'Pengirim').value, 'ALICE CONTOH');
+    assert.match(embed.fields.find((f) => f.name === 'Kandidat tagihan').value, /Alice/);
+    assert.deepEqual(s.dms[0].components[0].components.map((b) => b.label), ['Lunasi 1: Alice', 'Abaikan']);
     assert.equal(BILLS[0].people[0].paid, false);
     // Same statement again: no new rows, no second DM.
     const again = await (await post(s.base, '/api/finance/sync-statement', body)).json();

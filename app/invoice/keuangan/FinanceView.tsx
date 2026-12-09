@@ -169,13 +169,13 @@ export default function FinanceView({ data }: { data: FinanceData }) {
       {est && (
         <section className="inv-rise mt-8 rounded-2xl bg-white/[0.04] p-4 sm:p-5">
           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-            <p className="text-xs text-text-secondary">{est.source === 'live' ? 'Saldo sekarang' : 'Saldo sekarang, perkiraan paling nggak'}</p>
+            <p className="text-xs text-text-secondary">{est.source === 'live' ? 'Saldo sekarang, asli dari myBCA' : 'Saldo sekarang, perkiraan paling nggak'}</p>
             <button onClick={() => setShowEst(v => !v)} className="text-xs font-semibold text-accent">{showEst ? 'Tutup' : 'Hitungannya'}</button>
           </div>
           <p className="mt-1 text-3xl font-semibold tracking-[-0.03em] tabular-nums">{rp(est.estimate)}</p>
           {showEst && est.source === 'live' && (
             <dl className="mt-4 space-y-1.5 border-t border-white/[0.07] pt-4 text-sm">
-              <EstRow label={`Saldo myBCA ${dayLabel(est.liveAt!)} ${timeLabel(est.liveAt!)} WIB (sync)`} value={rp(est.liveBalance!)} />
+              <EstRow label={`Saldo myBCA waktu sync ${dayLabel(est.liveAt!)} ${timeLabel(est.liveAt!)} WIB`} value={rp(est.liveBalance!)} />
               {est.out > 0 && <EstRow label={`Keluar myBCA sesudahnya (${est.outCount} transaksi)`} value={`−${rp(est.out)}`} />}
             </dl>
           )}

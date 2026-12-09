@@ -137,7 +137,7 @@ test('recap and web data include live money in and out', () => {
 
 test('credit matching an unpaid bill becomes a suggestion only; bills are untouched', () => {
   const bills = [
-    { id: 'inv1', at: NOW, title: 'Makan', people: [{ name: 'Alice', amount: 45000, paid: false }, { name: 'Bob', amount: 45000, paid: true }] },
+    { id: 'inv1', at: NOW, title: 'Makan', people: [{ name: 'Alice', amount: 45000, paid: false, idx: 0 }, { name: 'Bob', amount: 45000, paid: true, idx: 1 }] },
     { id: 'inv2', at: NOW, title: 'Bensin', people: [{ name: 'Carol', amount: 20000, paid: false }] },
     { id: 'inv3', at: NOW, title: 'Tol', people: [{ name: 'Carol', amount: 15000, paid: false }] },
   ];
@@ -156,7 +156,7 @@ test('credit matching an unpaid bill becomes a suggestion only; bills are untouc
   assert.equal(s[1].matches[0].name, 'Carol');
   assert.equal(s[1].matches[0].bills.length, 2);
   assert.equal(JSON.stringify(bills), before);
-  assert.match(fin.suggestionText(s[0]), /Cuma saran, gak ada yang ditandai lunas/);
+  assert.equal(s[0].matches[0].bills[0].idx, 0);
 });
 
 test('login_required / error are recorded without touching rows', () => {
@@ -166,4 +166,52 @@ test('login_required / error are recorded without touching rows', () => {
   assert.equal(l.lastLiveSync.status, 'login_required');
   assert.equal(l.lastLiveSync.message, 'tab not logged in');
   assert.equal(l.live.rows.length, 1);
+});
+
+// Shape of the real inquiryAccountStatement answer (keys only; values invented).
+const realShape = (rows, start = '2026-12-01', end = '2026-12-09') => ({
+  status: 'ok', start, end, account4: '0000',
+  statement: { error_schema: { error_code: 'ESB-00-000' }, output_schema: { epoch: 1, currency: 'IDR', balance_sign: '+', starting_balance: '1000.00', transaction_data: rows } },
+});
+const T = (date, type, amount, name, trailer) => ({ trailer, type, amount, name, date_epoch: 0, date, date_day: date.slice(0, 2), date_month: date.slice(3, 5) });
+
+test('real shape: sender comes from the trailer, not the bank label', () => {
+  const p = fin.parseLiveStatement(realShape([
+    T('08/12', 'C', '45000.00', 'TRSF E-BANKING CR', '0812/FTSCY/WS95051 45000.00 ALICE CONTOH'),
+    T('08/12', 'D', '12000.00', 'TRANSAKSI DEBIT', 'TGL: 0812 QR 123 12000.00WARUNG CONTOH'),
+    T('PEND', 'D', '5000.00', 'TRANSAKSI DEBIT', 'TGL: 0912 QR 123 5000.00TOKO CONTOH'),
+    T('08/12', 'D', '7000.00', 'BIAYA ADM', ''),
+  ]).statement, { endKey: '2026-12-09', nowMs: NOW });
+  assert.equal(p.invalid, 0);
+  assert.deepEqual(p.rows.map((r) => r.party), ['ALICE CONTOH', 'WARUNG CONTOH', 'TOKO CONTOH', 'BIAYA ADM']);
+  assert.equal(p.rows[0].label, 'TRSF E-BANKING CR');
+  assert.equal(p.balance, null); // starting_balance is not the closing balance
+});
+
+test('rows stored with the bank label as party are re-read from the trailer', () => {
+  fin._updateLedger((l) => { l.live = { rows: [{ id: 'live:x', at: wibAt('2026-12-08', 0), day: '2026-12-08', dir: 'in', amount: 1, desc: '0812/FTSCY/WS1 1.00 ALICE CONTOH', party: 'TRSF E-BANKING CR' }], balance: null }; });
+  assert.equal(fin.liveView()[0].party, 'ALICE CONTOH');
+});
+
+test('balance from the agent (balance API) is stored and drives the estimate', () => {
+  const r = fin.ingestLiveStatement({ ...realShape([]), balance: { amount: 654321.5, currency: 'IDR' } }, { nowMs: NOW });
+  assert.equal(r.hasBalance, true);
+  const l = fin.loadLedger();
+  assert.deepEqual(l.live.balance, { amount: 654321.5, at: NOW, source: 'api' });
+  assert.equal(l.lastLiveSync.hasBalance, true);
+  assert.equal(fin.estimateBalance(NOW + 1, l, []).estimate, 654321.5);
+  // junk balance is ignored
+  assert.equal(fin.ingestLiveStatement({ ...realShape([]), balance: { amount: 'lots' } }, { nowMs: NOW + 2 }).hasBalance, false);
+});
+
+test('a month window over an earlier 7-day window: no duplicates, nothing new twice', () => {
+  const week = [T('03/12', 'C', '1000.00', 'TRSF E-BANKING CR', '0312/FTSCY/WS1 1000.00 ALICE CONTOH'),
+    T('09/12', 'D', '2000.00', 'TRANSAKSI DEBIT', 'TGL: 0912 QR 1 2000.00TOKO CONTOH')];
+  fin.ingestLiveStatement(realShape(week, '2026-12-03'), { nowMs: NOW });
+  const month = [T('01/12', 'C', '9000.00', 'TRSF E-BANKING CR', '0112/FTSCY/WS2 9000.00 PAYROLL CONTOH'), ...week];
+  const r = fin.ingestLiveStatement(realShape(month, '2026-12-01'), { nowMs: NOW + 60e3 });
+  assert.equal(r.added.length, 1);
+  assert.equal(r.added[0].party, 'PAYROLL CONTOH');
+  assert.equal(fin.loadLedger().live.rows.length, 3);
+  assert.equal(fin.ingestLiveStatement(realShape(month, '2026-12-01'), { nowMs: NOW + 120e3 }).added.length, 0);
 });

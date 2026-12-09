@@ -1834,6 +1834,8 @@ client.on('interactionCreate', async (interaction) => {
       if (customId.startsWith('payment_confirm|')) return handlePaymentConfirm(interaction, 'confirm');
       if (customId.startsWith('payment_reject|')) return handlePaymentConfirm(interaction, 'reject');
       if (customId.startsWith('proof_reject|')) return handleProofReject(interaction);
+      // BCA live sync suggestion: Lunasi <kandidat> / Abaikan (owner only, lib/bca-suggest.cjs).
+      if (customId.startsWith('bcasug|')) return require('./lib/bca-suggest.cjs').handleButton(interaction);
 
       return;
     }
@@ -2270,9 +2272,10 @@ const MAX_BODY_BYTES = 16 * 1024;
 // Owner DMs from the live BCA sync (login needed, payment suggestions).
 const bcaSyncHandler = bcaSync.createHandler({
   finance: bcaFinance,
-  notifyOwner: async (text) => {
+  // Plain text, or a ready message (suggestion embed + buttons).
+  notifyOwner: async (msg) => {
     const owner = await client.users.fetch(process.env.BCA_OWNER_ID);
-    await owner.send({ content: text, allowedMentions: { parse: [] } });
+    await owner.send(typeof msg === 'string' ? { content: msg, allowedMentions: { parse: [] } } : msg);
   },
 });
 const loginLinkSentAt = new Map(); // discordId -> ms, rate limit for /api/send-login-link
