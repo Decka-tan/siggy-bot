@@ -180,4 +180,23 @@ function applyLunchRewards(invoice) {
   return taken.map(({ userId, username, amount, category }) => ({ userId, username, amount, category }));
 }
 
-module.exports = { maybeDropCard, applyGif, applyLunchRewards, LUNCH_REWARD, DB_FILE, readDB, update };
+/**
+ * What `userId` holds this month, for /koleksi. Collections from an earlier month
+ * count as empty (they reset on the next GIF anyway).
+ * Returns { month, cats: [{ category, have, total }], winner, barred }.
+ */
+function summary(userId, categories, at = Date.now()) {
+  const db = readDB();
+  const month = wib(at).slice(0, 7);
+  const u = db.users[userId];
+  const had = u ? u.month || (u.lastCardDay || '').slice(0, 7) : null;
+  const cards = u && had === month ? u.cards : {};
+  return {
+    month,
+    cats: categories.map((c) => ({ category: c, have: (cards[c] || []).length, total: sizeOf(c) })),
+    winner: db.winners[month] || null,
+    barred: db.winners[prevMonth(month)]?.userId === userId,
+  };
+}
+
+module.exports = { summary, maybeDropCard, applyGif, applyLunchRewards, LUNCH_REWARD, DB_FILE, readDB, update };

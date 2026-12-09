@@ -217,6 +217,13 @@ const utilityCommands = [
   },
   // Fun & Social commands
   {
+    name: 'koleksi',
+    description: 'Lihat koleksi GIF Siggy bulan ini',
+    options: [
+      { name: 'user', description: 'Koleksi siapa (kosongin = punya kamu)', type: 6, required: false },
+    ],
+  },
+  {
     name: 'hug',
     description: 'Give someone a warm hug',
     options: [
@@ -1731,6 +1738,9 @@ client.on('interactionCreate', async (interaction) => {
           setLastCommand(userId, 'roll', options);
           await handleRoll(interaction);
           break;
+        case 'koleksi':
+          await handleKoleksi(interaction);
+          break;
         case 'hug':
           setLastCommand(userId, 'hug', options);
           await handleHug(interaction);
@@ -1971,6 +1981,25 @@ function takeReplySlot(userId) {
 const gifCollection = require('./utils/gif-collection.cjs');
 const CARD_DROP_CHANNEL = '1575118797596266516'; // #siggy-spam
 const COLLECTION_GIF_CHANCE = 1 / 10;
+
+// /koleksi: GIF counts per category this month (Tegar's request, 9 Dec 2026).
+const COLLECTION_CATS = ['kek-keong', 'kek-monyet', 'tepuk-tangan'];
+async function handleKoleksi(interaction) {
+  const who = interaction.options.getUser('user') || interaction.user;
+  const s = gifCollection.summary(who.id, COLLECTION_CATS);
+  const [y, m] = s.month.split('-').map(Number);
+  const bulan = new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const lines = s.cats.map((c) => `${c.have >= c.total ? '✅' : '▫️'} **${labelOfFolder(c.category)}** ${c.have}/${c.total}`);
+  const notes = [];
+  if (s.winner) notes.push(s.winner.userId === who.id ? '🍱 pemenang bulan ini' : `pemenang bulan ini: ${s.winner.username}`);
+  else notes.push('belum ada pemenang bulan ini, yang pertama lengkap 10/10 dapet makan siang gratis');
+  if (s.barred) notes.push('menang bulan lalu, jadi bulan ini gak bisa menang (tetap bisa ngumpulin)');
+  notes.push('koleksi reset tiap awal bulan');
+  await interaction.reply({
+    content: [`📚 Koleksi GIF **${who.username}**, ${bulan}`, ...lines, `-# ${notes.join(' · ')}`].join('\n'),
+    allowedMentions: { parse: [] },
+  });
+}
 
 async function replyKekKeong(channelOrId, messageId, { reply, gifs, folder } = KEK_KEONG, user = {}) {
   if (thanksReplied.has(messageId)) return;
