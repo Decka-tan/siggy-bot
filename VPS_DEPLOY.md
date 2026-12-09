@@ -73,6 +73,19 @@ Isi sama seperti di atas (copy dari `.env.example`).
 
 ---
 
+### myBCA live sync (opsional)
+
+Agent `cli-anything-mybca siggy-agent` di PC owner ngirim mutasi myBCA ke Siggy
+(lihat `discord-bot/lib/bca-sync.cjs`). Butuh:
+
+- **siggy-web** (`/opt/siggy-bot/.siggy-web.env`): `MYBCA_SYNC_TOKEN=<acak, min. 16 karakter, mis. openssl rand -hex 32>`.
+  Kosong = `/api/finance/sync-*` nolak semua (503). `INTERNAL_API_TOKEN` dan `BOT_REFRESH_URL` sama seperti yang udah ada.
+- **bot**: env BCA finance yang udah ada (`BCA_LEDGER_KEY`, `BCA_OWNER_ID`, `GMAIL_*`) + `INTERNAL_API_TOKEN`.
+  Gak ada env baru di bot.
+- **PC agent**: `MYBCA_SYNC_TOKEN` yang sama, `MYBCA_ACCOUNT`; `MYBCA_PASSWORD` opsional (kosong = login manual).
+
+Tes: `npm run test:finance`.
+
 ## 6. Jalankan Discord Bot
 ```bash
 cd /opt/siggy-bot

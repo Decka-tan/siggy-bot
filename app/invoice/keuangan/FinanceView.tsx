@@ -1,7 +1,8 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import type { Bill, FinanceData, StRow, Tx } from './lib';
+import { useRouter } from 'next/navigation';
+import type { Bill, FinanceData, Statement, StRow, Tx } from './lib';
 
 // WIB helpers. Every timestamp is epoch ms; shift by +7h and read UTC fields.
 const WIB = 7 * 3600 * 1000;
@@ -38,9 +39,9 @@ export default function FinanceView({ data }: { data: FinanceData }) {
 
   // Months that have anything, newest last; always include the current month.
   const months = useMemo(() => {
-    const s = new Set<string>([monthOf(Date.now()), ...Object.keys(statements), ...txs.map(t => monthOf(t.at)), ...bills.map(b => monthOf(b.at))]);
+    const s = new Set<string>([monthOf(Date.now()), ...Object.keys(statements), ...txs.map(t => monthOf(t.at)), ...bills.map(b => monthOf(b.at)), ...(data.live ?? []).map(r => monthOf(r.at))]);
     return [...s].sort();
-  }, [statements, txs, bills]);
+  }, [statements, txs, bills, data.live]);
   const [month, setMonth] = useState(months[months.length - 1]);
   const [tab, setTab] = useState<'keluar' | 'mutasi'>('keluar');
   const [q, setQ] = useState('');
@@ -52,7 +53,22 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   const [showEst, setShowEst] = useState(false);
   const est = data.estimate;
 
-  const st = statements[month];
+  // Months with no e-statement yet fall back to the myBCA agent's live rows,
+  // shaped like a statement (partial: only the days the agent has read).
+  const liveByMonth = useMemo(() => {
+    const m: Record<string, Statement> = {};
+    for (const r of data.live ?? []) {
+      if (r.inStatement) continue;
+      const k = monthOf(r.at);
+      const s = (m[k] ||= { summary: { inSum: 0, inCount: 0, outSum: 0, outCount: 0 }, rows: [] });
+      s.rows.push({ at: r.at, dir: r.dir, amount: r.amount, desc: r.pending ? `PENDING · ${r.desc}` : r.desc, party: r.party });
+      if (r.dir === 'in') { s.summary.inSum += r.amount; s.summary.inCount++; } else { s.summary.outSum += r.amount; s.summary.outCount++; }
+    }
+    return m;
+  }, [data.live]);
+
+  const st = statements[month] ?? liveByMonth[month];
+  const stLive = !statements[month] && !!st;
   const monthTx = useMemo(() => txs.filter(t => t.ok && monthOf(t.at) === month), [txs, month]);
   const stIn = st?.rows.filter(r => r.dir === 'in') ?? [];
   const stOut = st?.rows.filter(r => r.dir === 'out') ?? [];
@@ -65,7 +81,8 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   const billPaid = sum(billPeople.filter(p => p.paid), p => p.amount);
   const billUnpaid = sum(billPeople.filter(p => !p.paid), p => p.amount);
   const billPayers = groupSum(billPeople.filter(p => p.paid), p => p.name, p => p.amount).slice(0, 6);
-  const outSum = st ? st.summary.outSum : emailOut;
+  // Live rows may start mid-month while emails cover all of it: show the larger.
+  const outSum = st ? (stLive ? Math.max(st.summary.outSum, emailOut) : st.summary.outSum) : emailOut;
 
   const categories = useMemo(() => [...new Set(txs.map(t => t.category).filter(Boolean) as string[])].sort(), [txs]);
   // Hash of the name, so a category keeps its colour when others are added.
@@ -76,10 +93,10 @@ export default function FinanceView({ data }: { data: FinanceData }) {
 
   // Last 12 months for the chart.
   const chart = months.slice(-12).map(k => {
-    const s = statements[k];
+    const s = statements[k] ?? liveByMonth[k];
     const eOut = sum(txs.filter(t => t.ok && monthOf(t.at) === k), t => t.amount);
     const bIn = sum(bills.filter(b => monthOf(b.at) === k).flatMap(b => b.people).filter(p => p.paid), p => p.amount);
-    return { k, in: s ? s.summary.inSum : bIn, out: s ? s.summary.outSum : eOut, full: !!s };
+    return { k, in: s ? s.summary.inSum : bIn, out: s ? Math.max(s.summary.outSum, eOut) : eOut, full: !!statements[k] };
   });
   const chartMax = Math.max(1, ...chart.map(c => Math.max(c.in, c.out)));
 
@@ -146,17 +163,25 @@ export default function FinanceView({ data }: { data: FinanceData }) {
         </div>
       </header>
 
+      <SyncBar data={data} />
+
       {/* Balance now, estimated from the last e-statement */}
       {est && (
         <section className="inv-rise mt-8 rounded-2xl bg-white/[0.04] p-4 sm:p-5">
           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-            <p className="text-xs text-text-secondary">Saldo sekarang, perkiraan paling nggak</p>
+            <p className="text-xs text-text-secondary">{est.source === 'live' ? 'Saldo sekarang' : 'Saldo sekarang, perkiraan paling nggak'}</p>
             <button onClick={() => setShowEst(v => !v)} className="text-xs font-semibold text-accent">{showEst ? 'Tutup' : 'Hitungannya'}</button>
           </div>
           <p className="mt-1 text-3xl font-semibold tracking-[-0.03em] tabular-nums">{rp(est.estimate)}</p>
-          {showEst && (
+          {showEst && est.source === 'live' && (
             <dl className="mt-4 space-y-1.5 border-t border-white/[0.07] pt-4 text-sm">
-              <EstRow label={`Saldo akhir ${monthLabel(est.asOf, true)} (e-statement)`} value={rp(est.closing)} />
+              <EstRow label={`Saldo myBCA ${dayLabel(est.liveAt!)} ${timeLabel(est.liveAt!)} WIB (sync)`} value={rp(est.liveBalance!)} />
+              {est.out > 0 && <EstRow label={`Keluar myBCA sesudahnya (${est.outCount} transaksi)`} value={`−${rp(est.out)}`} />}
+            </dl>
+          )}
+          {showEst && est.source !== 'live' && (
+            <dl className="mt-4 space-y-1.5 border-t border-white/[0.07] pt-4 text-sm">
+              <EstRow label={`Saldo akhir ${monthLabel(est.asOf!, true)} (e-statement)`} value={rp(est.closing ?? 0)} />
               {est.incomes.map(x => x.total > 0 ? (
                 <EstRow key={x.payer} label={`Gaji ${x.months.map(k => monthLabel(k, true)).join(', ')} dari ${x.payer} (dianggap udah masuk)`} value={`+${rp(x.total)}`} tone="in" />
               ) : (
@@ -177,7 +202,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
         <p className="text-sm text-text-secondary">Keluar {monthLabel(month, true)}</p>
         <p className="mt-1 text-[44px] font-bold leading-none tracking-[-0.035em] tabular-nums sm:text-6xl">{rp(outSum)}</p>
         <p className="mt-3 text-sm text-text-secondary">
-          {st ? `${st.summary.outCount} transaksi, angka resmi e-statement` : `${monthTx.length} transaksi myBCA. Gesek debit & ATM nunggu e-statement.`}
+          {stLive ? `${st!.summary.outCount} transaksi dari mutasi myBCA live (sebagian bulan, sampai e-statement dikirim)` : st ? `${st.summary.outCount} transaksi, angka resmi e-statement` : `${monthTx.length} transaksi myBCA. Gesek debit & ATM nunggu e-statement.`}
         </p>
 
         <div className="mt-8 grid grid-cols-2 gap-6 border-t border-white/[0.07] pt-6">
@@ -185,7 +210,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
             <p className="text-xs text-text-secondary">{inSum == null ? 'Masuk (baru sebagian)' : 'Masuk'}</p>
             <p className="mt-1 text-2xl font-semibold tracking-[-0.02em] tabular-nums text-emerald-300">{inShown ? rp(inShown) : '—'}</p>
             <p className="mt-1 text-xs leading-relaxed text-text-secondary">
-              {inSum != null ? `${st!.summary.inCount} transaksi${billPaid ? `, ${rp(billPaid)} dari tagihan Siggy` : ''}` : billPaid ? 'Dari tagihan Siggy yang udah dibayar' : 'Belum ada e-statement'}
+              {inSum != null ? `${st!.summary.inCount} transaksi${stLive ? ' (mutasi live)' : ''}${billPaid ? `, ${rp(billPaid)} dari tagihan Siggy` : ''}` : billPaid ? 'Dari tagihan Siggy yang udah dibayar' : 'Belum ada e-statement'}
             </p>
           </div>
           <div>
@@ -258,7 +283,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
         <div className="space-y-10">
           <div>
             <h2 className="text-base font-semibold">Masuk dari</h2>
-            <p className="mt-0.5 text-xs text-text-secondary">{st ? 'E-statement' : 'Tagihan Siggy yang udah dibayar'}</p>
+            <p className="mt-0.5 text-xs text-text-secondary">{stLive ? 'Mutasi myBCA live' : st ? 'E-statement' : 'Tagihan Siggy yang udah dibayar'}</p>
             {(st ? topIn : billPayers).length ? <People rows={(st ? topIn : billPayers).slice(0, 5)} sign="+" /> : <Empty>Kirim PDF e-statement {monthLabel(month, true)} ke DM Siggy.</Empty>}
           </div>
           <div>
@@ -361,7 +386,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
             </div>
           )
         ) : !st ? (
-          <Empty>Mutasi lengkap (uang masuk, gesek debit, ATM) muncul setelah PDF e-statement {monthLabel(month, true)} dikirim ke DM Siggy. E-statement terbit setelah bulannya selesai.</Empty>
+          <Empty>Mutasi lengkap (uang masuk, gesek debit, ATM) muncul setelah Sync BCA jalan, atau setelah PDF e-statement {monthLabel(month, true)} dikirim ke DM Siggy.</Empty>
         ) : listSt.length === 0 ? <Empty>Gak ada baris yang cocok.</Empty> : (
           <ul className="mt-4">
             {listSt.map((r: StRow, i) => (
@@ -382,8 +407,48 @@ export default function FinanceView({ data }: { data: FinanceData }) {
 
       <p className="mt-16 text-center text-[11px] leading-relaxed text-text-secondary/70">
         myBCA dari email BCA, sinkron tiap 2 menit (terakhir {data.lastSyncMs ? `${dayLabel(data.lastSyncMs)} ${timeLabel(data.lastSyncMs)} WIB` : '—'}).
-        <br />Masuk & mutasi lengkap dari e-statement, dicocokin ke ringkasan BCA.
+        <br />Masuk & mutasi lengkap dari e-statement (dicocokin ke ringkasan BCA), atau dari Sync BCA kalau e-statement-nya belum ada.
       </p>
+    </div>
+  );
+}
+
+const SYNC_STATUS: Record<string, string> = { ok: 'berhasil', login_required: 'myBCA belum login', error: 'gagal' };
+
+// Sync BCA: asks the myBCA agent on the owner's PC for a fresh statement.
+function SyncBar({ data }: { data: FinanceData }) {
+  const router = useRouter();
+  const [state, setState] = useState<'idle' | 'busy' | 'sent' | 'fail'>('idle');
+  const last = data.lastLiveSync;
+  const agent = data.liveSync;
+  async function sync() {
+    setState('busy');
+    try {
+      const res = await fetch('/invoice/keuangan/sync', { method: 'POST' });
+      if (!res.ok) throw new Error(String(res.status));
+      setState('sent');
+      // The agent picks it up within seconds; read the page again twice.
+      setTimeout(() => router.refresh(), 20_000);
+      setTimeout(() => { router.refresh(); setState('idle'); }, 75_000);
+    } catch {
+      setState('fail');
+    }
+  }
+  const lastTxt = last ? `${dayLabel(last.at)} ${timeLabel(last.at)} WIB · ${SYNC_STATUS[last.status] || last.status}${last.status === 'ok' ? `, ${last.added} baru` : ''}` : 'belum pernah';
+  return (
+    <div className="inv-rise mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white/[0.04] px-4 py-3">
+      <div className="min-w-0 text-xs leading-relaxed text-text-secondary">
+        <p>Sync BCA terakhir: <span className={last?.status && last.status !== 'ok' ? 'text-amber-300' : 'text-text-primary'}>{lastTxt}</span></p>
+        <p>
+          {agent?.agentOnline ? 'Agent nyambung' : agent?.lastPollMs ? `Agent terakhir nongol ${dayLabel(agent.lastPollMs)} ${timeLabel(agent.lastPollMs)} WIB` : 'Agent belum pernah nyambung'}
+          {state === 'sent' && ' · diminta, halaman ke-refresh sendiri'}
+          {state === 'fail' && <span className="text-red-300"> · gagal minta sync, coba lagi</span>}
+        </p>
+      </div>
+      <button onClick={sync} disabled={state === 'busy' || state === 'sent'}
+        className="shrink-0 rounded-full bg-accent px-4 py-1.5 text-sm font-semibold text-black transition active:scale-95 disabled:opacity-50">
+        {state === 'busy' ? 'Minta…' : state === 'sent' ? 'Diminta' : 'Sync BCA'}
+      </button>
     </div>
   );
 }

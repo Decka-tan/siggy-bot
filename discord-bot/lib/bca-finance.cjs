@@ -23,7 +23,8 @@ const path = require('path');
 const crypto = require('crypto');
 const estatement = require('./bca-estatement.cjs');
 
-const LEDGER_FILE = path.join(__dirname, '..', 'data', 'bca-ledger.enc');
+// BCA_LEDGER_FILE only for tests, so they never touch the real ledger.
+const LEDGER_FILE = process.env.BCA_LEDGER_FILE || path.join(__dirname, '..', 'data', 'bca-ledger.enc');
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const QUERY = 'from:bca@bca.co.id (subject:"Internet Transaction Journal" OR subject:"Cash Withdrawal" OR subject:"Tarik Tunai")';
 const BACKFILL_DAYS = 120;
@@ -337,6 +338,8 @@ async function pollAndNotify(client) {
   if (!enabled()) return;
   const pending = await sync();
   if (!pending.length) return;
+  // New myBCA email = money just moved; ask the agent for the full statement.
+  require('./bca-sync.cjs').request('email');
   const owner = await client.users.fetch(env().ownerId);
   for (const t of pending) {
     const hint = t.category ? '' : '\n-# Bales pesan ini pakai `kat <nama>` buat ngasih kategori.';
@@ -382,7 +385,8 @@ function recapText(kind) {
   const stIn = stRows.filter((r) => r.dir === 'in');
   const stOut = stRows.filter((r) => r.dir === 'out');
   const bills = siggyBills().filter((b) => b.at >= start && b.at < end);
-  if (!txs.length && !stRows.length && !bills.length) return `📒 Rekap ${label}: belum ada transaksi yang kecatet.`;
+  const liveRows = liveView(ledger).filter((r) => !r.inStatement && r.at >= start && r.at < end);
+  if (!txs.length && !stRows.length && !bills.length && !liveRows.length) return `📒 Rekap ${label}: belum ada transaksi yang kecatet.`;
 
   const lines = [`📒 **Rekap ${label}**`, ''];
   if (stRows.length) {
@@ -397,6 +401,20 @@ function recapText(kind) {
       '',
       '**Masuk paling gede dari**',
       ...sumBy(stIn, (r) => r.party).slice(0, 5).map(([k, v]) => `- ${k}: ${rp(v)}`),
+      '',
+    );
+  }
+  if (liveRows.length) {
+    const lIn = liveRows.filter((r) => r.dir === 'in');
+    const lOut = liveRows.filter((r) => r.dir === 'out');
+    const inSum = lIn.reduce((s, r) => s + r.amount, 0);
+    const outSum = lOut.reduce((s, r) => s + r.amount, 0);
+    const extra = lOut.filter((r) => !r.dupEmail);
+    lines.push(
+      '**Menurut mutasi myBCA (live)** (yang belum ada e-statement-nya)',
+      `- Masuk: **${rp(inSum)}** dari ${lIn.length} transaksi`,
+      `- Keluar: **${rp(outSum)}** dari ${lOut.length} transaksi${extra.length ? ` (${extra.length} gak ada emailnya, ${rp(extra.reduce((s, r) => s + r.amount, 0))})` : ''}`,
+      ...(lIn.length ? ['', '**Masuk paling gede dari**', ...sumBy(lIn, (r) => r.party).slice(0, 5).map(([k, v]) => `- ${k}: ${rp(v)}`)] : []),
       '',
     );
   }
@@ -423,7 +441,13 @@ function recapText(kind) {
     );
   }
   const est = end > Date.now() ? estimateBalance() : null;
-  if (est) {
+  if (est?.source === 'live') {
+    lines.push(
+      `**Saldo sekarang: ${rp(est.estimate)}**`,
+      `-# Saldo myBCA ${wib(est.liveAt, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} ${rp(est.liveBalance)}${est.out ? ` − keluar myBCA sesudahnya ${rp(est.out)}` : ''}.`,
+      '',
+    );
+  } else if (est) {
     lines.push(
       `**Saldo sekarang, perkiraan paling nggak: ${rp(est.estimate)}**`,
       `-# Saldo akhir ${est.asOf} ${rp(est.closing)}${est.incomes.filter((x) => x.total).map((x) => ` + ${x.payer} ${rp(x.total)}`).join('')}${est.siggyIn ? ` + tagihan Siggy ${rp(est.siggyIn)}` : ''} − myBCA ${rp(est.out)}. Transfer masuk lain belum keliatan, jadi saldo asli biasanya lebih gede.`,
@@ -432,6 +456,7 @@ function recapText(kind) {
   }
   lines.push(stRows.length
     ? '-# E-statement = angka resmi BCA. Data email cuma uang keluar lewat myBCA.'
+    : liveRows.length ? '-# Mutasi live = daftar dari myBCA langsung, kepake sampai e-statement bulannya dikirim. Data email cuma uang keluar lewat myBCA.'
     : '-# Belum ada e-statement buat periode ini, jadi cuma uang keluar lewat myBCA. Uang masuk & gesek debit baru keliatan setelah PDF e-statement dikirim ke sini.');
   return lines.join('\n').slice(0, 1990);
 }
@@ -491,11 +516,320 @@ async function importStatements(message) {
   return out;
 }
 
+// ============ LIVE MUTATIONS (myBCA agent, see lib/bca-sync.cjs) ============
+// A small agent on the owner's own PC reads myBCA's account statement through
+// the logged-in Chrome tab (cli-anything-mybca siggy-agent) and posts it here.
+// Unlike the email feed this has money IN and debit swipes, within minutes.
+//
+// Stored as ledger.live = { rows, balance, account4 } and ledger.lastLiveSync.
+// Each sync covers a whole date window, so rows inside that window are
+// replaced by the new list (no double count from overlapping syncs); rows
+// outside it stay. Overlap with the email feed and with e-statements is
+// resolved when reading (liveView): a month with an e-statement uses the
+// e-statement only, and a debit that matches an email row is marked dupEmail.
+
+const LIVE_MAX_ROWS = 2000;
+const DAY_MS = 86400 * 1000;
+const WIB_MS = 7 * 3600 * 1000;
+
+const normKey = (k) => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
+const KEYSET = (arr) => new Set(arr.map(normKey));
+const LIVE_KEYS = {
+  date: KEYSET(['date', 'transactionDate', 'txnDate', 'trxDate', 'tanggal', 'tgl', 'postingDate', 'valueDate', 'dateTime']),
+  amount: KEYSET(['amount', 'transactionAmount', 'txnAmount', 'trxAmount', 'nominal', 'mutasi', 'mutation', 'jumlah']),
+  type: KEYSET(['type', 'transactionType', 'txnType', 'trxType', 'dbCr', 'drCr', 'crDb', 'dc', 'mutationType', 'direction', 'flag']),
+  name: KEYSET(['name', 'transactionName', 'beneficiaryName', 'nama', 'counterparty', 'party', 'partyName']),
+  trailer: KEYSET(['trailer', 'description', 'desc', 'remark', 'remarks', 'berita', 'keterangan', 'detail', 'details', 'narrative']),
+  balance: KEYSET(['balance', 'saldo', 'runningBalance']),
+};
+// Containers that legitimately hold the row list, so an empty one means "no
+// transactions in this window" rather than "format not understood".
+const LIST_KEYS = KEYSET(['transactions', 'transaction', 'mutasi', 'mutations', 'rows', 'data', 'items', 'list', 'records', 'details', 'accountStatement', 'statement', 'statements', 'transactionList', 'outputSchema', 'output_schema']);
+const CLOSING_KEYS = KEYSET(['closingBalance', 'endingBalance', 'endBalance', 'saldoAkhir', 'currentBalance', 'availableBalance', 'lastBalance']);
+
+function fieldOf(o, set) {
+  for (const k of Object.keys(o)) if (set.has(normKey(k)) && o[k] != null && o[k] !== '') return o[k];
+  return null;
+}
+
+/** Number or "1,234,567.89" / "1.234.567,89" / "Rp 50.000" / "-50,000.00" → { value, negative }. */
+function liveAmount(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? { value: Math.round(Math.abs(v)), negative: v < 0 } : null;
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  const value = parseAmount(s);
+  if (value == null) return null;
+  return { value, negative: /^-|\(.*\)$|-$/.test(s) };
+}
+
+function liveDir(v, negative) {
+  const s = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  if (/^(c|cr|credit|kredit|k|in|masuk)$/.test(s)) return 'in';
+  if (/^(d|db|dr|debit|debet|out|keluar)$/.test(s)) return 'out';
+  if (!s && negative) return 'out';
+  return null;
+}
+
+const dayKey = (ms) => new Date(ms + WIB_MS).toISOString().slice(0, 10);
+const dayStart = (key) => { const [y, m, d] = key.split('-').map(Number); return Date.UTC(y, m - 1, d) - WIB_MS; };
+const validDay = (y, m, d) => m >= 1 && m <= 12 && d >= 1 && d <= 31 && y >= 2000 && y <= 2100;
+
+/** WIB calendar day "YYYY-MM-DD" of a myBCA date, { pending } for PEND rows, or null. */
+function liveDay(v, endKey) {
+  if (typeof v === 'number' && Number.isFinite(v)) return { day: dayKey(v < 1e12 ? v * 1000 : v) };
+  const s = String(v ?? '').trim();
+  if (!s || /^pend/i.test(s)) return { pending: true };
+  let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (m && validDay(+m[1], +m[2], +m[3])) return { day: `${m[1]}-${m[2]}-${m[3]}` };
+  m = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/.exec(s);
+  if (m && validDay(+m[3], +m[2], +m[1])) return { day: `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` };
+  m = /^(\d{1,2})[/-](\d{1,2})$/.exec(s); // "09/12": year from the window end
+  if (m && endKey) {
+    let y = Number(endKey.slice(0, 4));
+    const key = (yy) => `${yy}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    if (!validDay(y, +m[2], +m[1])) return null;
+    if (key(y) > endKey) y -= 1;
+    return { day: key(y) };
+  }
+  const ms = parseWibDate(s);
+  return ms ? { day: dayKey(ms) } : null;
+}
+
+/** First readable party name in a BCA trailer ("TRSF E-BANKING CR 0912/FTSCY/WS95051 50000.00 BUDI SANTOSO"). */
+function partyFrom(name, trailer) {
+  if (typeof name === 'string' && name.trim()) return name.trim().replace(/\s+/g, ' ').slice(0, 80);
+  const lines = String(trailer || '').split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const words = lines[i].replace(/[\d.,/:-]+/g, ' ').replace(/\b(TRSF|E-?BANKING|CR|DB|KR|BIF|TRANSFER|SWITCHING|QRIS|FTSCY|FTFVA|WS\w*|TANGGAL)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    if (words.length >= 3) return words.slice(0, 80);
+  }
+  return (lines[0] || 'myBCA').slice(0, 80);
+}
+
+/** Every array of objects in the payload, with whether its key is a known list key. */
+function arraysIn(node, depth = 0, key = '', out = []) {
+  if (depth > 6 || node == null || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    if (node.length === 0 || node.every((x) => x && typeof x === 'object' && !Array.isArray(x))) out.push({ arr: node, known: LIST_KEYS.has(normKey(key)) });
+    return out;
+  }
+  for (const [k, v] of Object.entries(node)) arraysIn(v, depth + 1, k, out);
+  return out;
+}
+
+function closingIn(node, depth = 0) {
+  if (depth > 3 || node == null || typeof node !== 'object' || Array.isArray(node)) return null;
+  for (const [k, v] of Object.entries(node)) {
+    if (CLOSING_KEYS.has(normKey(k))) { const a = liveAmount(v); if (a) return a.negative ? -a.value : a.value; }
+  }
+  for (const v of Object.values(node)) { const got = closingIn(v, depth + 1); if (got != null) return got; }
+  return null;
+}
+
+const looksLikeRow = (o) => fieldOf(o, LIVE_KEYS.amount) != null && (fieldOf(o, LIVE_KEYS.type) != null || fieldOf(o, LIVE_KEYS.date) != null);
+
+/**
+ * Raw myBCA statement JSON (inquiryAccountStatement response, its rendered-table
+ * form, or any wrapper around them) → { rows, invalid, balance } or { error }.
+ * Never throws on bad input; never keeps the raw payload.
+ */
+function parseLiveStatement(statement, { endKey, nowMs = Date.now() } = {}) {
+  if (statement == null || typeof statement !== 'object') return { error: 'statement missing' };
+  const arrays = arraysIn(statement);
+  const rowArrays = arrays.filter((a) => a.arr.length && a.arr.some(looksLikeRow));
+  const pickArr = rowArrays.sort((a, b) => b.arr.length - a.arr.length)[0] || arrays.find((a) => a.known && a.arr.length === 0);
+  if (!pickArr) return { error: 'no transaction list found' };
+
+  const end = endKey || dayKey(nowMs);
+  const rows = [];
+  let invalid = 0;
+  for (const o of pickArr.arr) {
+    if (!o || typeof o !== 'object' || !looksLikeRow(o)) { invalid++; continue; }
+    const amt = liveAmount(fieldOf(o, LIVE_KEYS.amount));
+    const dir = amt && liveDir(fieldOf(o, LIVE_KEYS.type), amt.negative);
+    const when = liveDay(fieldOf(o, LIVE_KEYS.date), end);
+    if (!amt || !(amt.value > 0) || amt.value > 1e12 || !dir || !when) { invalid++; continue; }
+    const trailer = String(fieldOf(o, LIVE_KEYS.trailer) ?? '').replace(/[\t ]+/g, ' ').trim().slice(0, 300);
+    const bal = liveAmount(fieldOf(o, LIVE_KEYS.balance));
+    const day = when.pending ? dayKey(nowMs) : when.day;
+    rows.push({
+      day, pending: !!when.pending, dir, amount: amt.value,
+      desc: trailer.replace(/\n+/g, ' · ').slice(0, 200) || null,
+      party: partyFrom(fieldOf(o, LIVE_KEYS.name), trailer),
+      balance: bal ? (bal.negative ? -bal.value : bal.value) : null,
+    });
+  }
+  return { rows, invalid, balance: closingIn(statement) ?? closingFromRows(rows) };
+}
+
+/**
+ * Closing balance from per-row balances. The list may be oldest or newest
+ * first: take the order in which balance[i] = balance[i-1] ± amount[i] holds.
+ */
+function closingFromRows(rows) {
+  const withBal = rows.filter((r) => r.balance != null);
+  if (!withBal.length) return null;
+  const fits = (list) => {
+    let n = 0;
+    for (let i = 1; i < list.length; i++) {
+      const delta = list[i].dir === 'in' ? list[i].amount : -list[i].amount;
+      if (Math.abs(list[i - 1].balance + delta - list[i].balance) < 1) n++;
+    }
+    return n;
+  };
+  const fwd = fits(withBal);
+  const rev = fits([...withBal].reverse());
+  if (fwd !== rev) return fwd > rev ? withBal[withBal.length - 1].balance : withBal[0].balance;
+  const byDay = [...withBal].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+  return byDay[byDay.length - 1].balance;
+}
+
+const normDesc = (r) => `${r.dir}|${r.amount}|${String(r.desc || r.party || '').toUpperCase().replace(/\s+/g, ' ').trim()}`;
+
+function assignLiveIds(rows) {
+  const seen = new Map();
+  for (const r of rows) {
+    const base = `${r.day}|${r.pending ? 'P' : ''}|${normDesc(r)}`;
+    const occ = seen.get(base) || 0;
+    seen.set(base, occ + 1);
+    r.id = 'live:' + crypto.createHash('sha256').update(`${base}|${occ}`).digest('hex').slice(0, 16);
+  }
+  return rows;
+}
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Merge one agent sync into the ledger. Returns { added, total, invalid,
+ * balance, window } where `added` are rows never seen before (a pending row that
+ * later posts with its real date is not "new" again).
+ */
+function ingestLiveStatement(payload, { nowMs = Date.now() } = {}) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const endKey = typeof p.end === 'string' && DAY_RE.test(p.end) ? p.end : dayKey(nowMs);
+  const parsed = parseLiveStatement(p.statement, { endKey, nowMs });
+  if (parsed.error) return { error: parsed.error };
+  const rows = assignLiveIds(parsed.rows);
+  if (rows.length > LIVE_MAX_ROWS) return { error: 'too many rows' };
+  const days = rows.filter((r) => !r.pending).map((r) => r.day).sort();
+  const given = typeof p.start === 'string' && DAY_RE.test(p.start) ? p.start : null;
+  // The window must cover every row it brings, or an older copy of a row
+  // outside the stated window would survive next to the new one.
+  const start = [given, days[0]].filter(Boolean).sort()[0] || endKey;
+  const end = endKey >= (days[days.length - 1] || '') ? endKey : days[days.length - 1];
+  const account4 = /^\d{4}$/.test(String(p.account4 || '')) ? String(p.account4) : null;
+
+  return updateLedger((ledger) => {
+    const live = ledger.live || { rows: [], balance: null, account4: null };
+    const inWindow = (r) => r.pending || (r.day >= start && r.day <= end);
+    const prev = live.rows.filter(inWindow);
+    const keep = live.rows.filter((r) => !inWindow(r));
+    // Multiset match against the previous copy of this window: same direction,
+    // amount and text, within 3 days (pending rows move to their posting date).
+    const pool = prev.map((r) => ({ r, used: false }));
+    const added = [];
+    for (const r of rows) {
+      const hit = pool.find((x) => !x.used && normDesc(x.r) === normDesc(r)
+        && (x.r.pending || r.pending || Math.abs(dayStart(x.r.day) - dayStart(r.day)) <= 3 * DAY_MS));
+      if (hit) { hit.used = true; r.seenAt = hit.r.seenAt; }
+      else { r.seenAt = nowMs; added.push(r); }
+      r.at = dayStart(r.day);
+    }
+    live.rows = [...keep, ...rows].sort((a, b) => a.at - b.at).slice(-LIVE_MAX_ROWS);
+    if (parsed.balance != null) live.balance = { amount: parsed.balance, at: nowMs };
+    if (account4) live.account4 = account4;
+    ledger.live = live;
+    ledger.lastLiveSync = { at: nowMs, status: 'ok', added: added.length, total: rows.length, invalid: parsed.invalid, start, end, message: null };
+    return { added, total: rows.length, invalid: parsed.invalid, balance: parsed.balance, window: { start, end } };
+  });
+}
+
+/** Record a sync that did not bring data (login_required / error). */
+function recordLiveSyncStatus(status, message, nowMs = Date.now()) {
+  const msg = typeof message === 'string' ? message.replace(/[^\x20-\x7E]/g, '').slice(0, 160) : null;
+  return updateLedger((ledger) => {
+    ledger.lastLiveSync = { ...(ledger.lastLiveSync || {}), at: nowMs, status, added: 0, message: msg || null };
+    return ledger.lastLiveSync;
+  });
+}
+
+/**
+ * Live rows with their overlaps resolved: inStatement when an e-statement
+ * covers that month (the e-statement wins), dupEmail = id of the email row a
+ * debit matches (same amount, within a day; each email row used once).
+ */
+function liveView(ledger = loadLedger()) {
+  const rows = (ledger.live?.rows || []).map((r) => ({ ...r }));
+  const stMonths = new Set(Object.keys(ledger.statements || {}));
+  const emails = ledger.txs.filter((t) => t.ok).map((t) => ({ t, used: false }));
+  for (const r of rows) {
+    r.inStatement = stMonths.has(r.day.slice(0, 7));
+    if (r.dir !== 'out') continue;
+    const hit = emails.find((e) => !e.used && e.t.amount === r.amount && Math.abs(dayStart(dayKey(e.t.at)) - dayStart(r.day)) <= DAY_MS);
+    if (hit) { hit.used = true; r.dupEmail = hit.t.id; }
+  }
+  return rows;
+}
+
+/**
+ * Credits that may be a friend paying back one of the owner's unpaid Siggy
+ * bills: same amount as one unpaid share, or as everything one person still
+ * owes. Suggestion only; nothing is marked paid.
+ */
+function suggestBillMatches(credits, bills = siggyBills(), { nowMs = Date.now(), maxAgeDays = 3 } = {}) {
+  const owed = new Map(); // name -> [{ bill, amount }]
+  for (const b of bills) for (const p of b.people) {
+    if (p.paid || !(p.amount > 0)) continue;
+    const k = String(p.name || '').trim().toLowerCase();
+    if (!owed.has(k)) owed.set(k, { name: p.name, items: [] });
+    owed.get(k).items.push({ title: b.title, id: b.id, amount: p.amount });
+  }
+  const out = [];
+  for (const c of credits) {
+    if (c.dir !== 'in' || dayStart(c.day) < dayStart(dayKey(nowMs)) - maxAgeDays * DAY_MS) continue;
+    const text = `${c.party || ''} ${c.desc || ''}`.toUpperCase();
+    const matches = [];
+    for (const { name, items } of owed.values()) {
+      const nameHit = String(name || '').trim().length >= 3 && text.includes(String(name).trim().toUpperCase());
+      for (const it of items) if (it.amount === c.amount) matches.push({ name, bills: [it], total: it.amount, nameHit });
+      const total = items.reduce((s, it) => s + it.amount, 0);
+      if (items.length > 1 && total === c.amount) matches.push({ name, bills: items, total, nameHit });
+    }
+    if (matches.length) out.push({ credit: c, matches: matches.sort((a, b) => Number(b.nameHit) - Number(a.nameHit)).slice(0, 5) });
+  }
+  return out;
+}
+
+function suggestionText(s) {
+  const c = s.credit;
+  const lines = [`💰 **Masuk +${rp(c.amount)}** dari ${c.party || 'myBCA'} (${c.pending ? 'pending' : c.day}), cocok nominal sama tagihan yang belum lunas:`];
+  for (const m of s.matches) {
+    const what = m.bills.length > 1 ? `${m.bills.length} tagihan (${m.bills.map((b) => b.title).join(', ')})` : m.bills[0].title;
+    lines.push(`- ${m.name}${m.nameHit ? ' ✅ nama cocok' : ''}: ${what}`);
+  }
+  lines.push('-# Cuma saran, gak ada yang ditandai lunas. Kalau bener, lunasin manual dari invoice-nya.');
+  return lines.join('\n').slice(0, 1990);
+}
+
+const isValidSyncStatus = (s) => s === 'ok' || s === 'login_required' || s === 'error';
+
 // ============ DM COMMANDS ============
 
 const RECAP_RE = /^rekap(?:\s+(.+?))?\s*$/i;
 const RECAP_WORDS = new Set(['hari', 'kemarin', 'minggu', 'bulan', 'bulanlalu']);
 const CAT_RE = /^kat(?:egori)?\s+(.{1,40})$/i;
+const SYNC_RE = /^sync(?:\s+bca)?$/i;
+
+/** "sync" / "sync bca" in DM: queue a live sync and say how the agent is doing. */
+function syncCommandText(nowMs = Date.now()) {
+  const q = require('./bca-sync.cjs');
+  q.request('dm');
+  const st = q.status(nowMs);
+  const last = loadLedger().lastLiveSync;
+  const lastTxt = last ? `${wib(last.at, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} (${last.status}${last.status === 'ok' ? `, ${last.added} baru` : ''})` : 'belum pernah';
+  const agent = st.agentOnline ? 'agent nyambung' : st.lastPollMs ? `agent terakhir nongol ${wib(st.lastPollMs, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}, kayaknya lagi mati` : 'agent belum pernah nyambung';
+  return `🔄 Sync BCA diminta (${agent}). Sync terakhir: ${lastTxt}.`;
+}
 
 /**
  * Handle an owner DM if it is a finance command. Returns true when handled,
@@ -569,6 +903,11 @@ async function handleOwnerDM(message) {
     const k = RECAP_WORDS.has(word) ? word : monthKey(arg);
     if (!k) return false;
     await message.reply({ content: recapText(k), allowedMentions: { parse: [] } });
+    return true;
+  }
+
+  if (SYNC_RE.test(text)) {
+    await message.reply({ content: syncCommandText(), allowedMentions: { parse: [] } });
     return true;
   }
 
@@ -650,6 +989,19 @@ function billSums(bills) {
  * the 1st; a payment dated the 25th or later counts for the next month.
  */
 function estimateBalance(now = Date.now(), ledger = loadLedger(), bills = siggyBills()) {
+  // myBCA's own balance from the live sync beats any estimate: only email
+  // debits after that moment are taken off (they can't be in it yet).
+  const lb = ledger.live?.balance;
+  if (lb && Number.isFinite(lb.amount) && lb.at <= now && now - lb.at < 7 * DAY_MS) {
+    const after = ledger.txs.filter((t) => t.ok && t.at > lb.at && t.at <= now);
+    const out = after.reduce((s, t) => s + t.amount, 0);
+    const keys0 = Object.keys(ledger.statements || {}).sort();
+    const lastKey0 = keys0[keys0.length - 1] || null;
+    return {
+      source: 'live', liveBalance: lb.amount, liveAt: lb.at, asOf: lastKey0, closing: lastKey0 ? ledger.statements[lastKey0].summary?.closing ?? null : null,
+      incomes: [], siggyIn: 0, out, outCount: after.length, estimate: lb.amount - out,
+    };
+  }
   const keys = Object.keys(ledger.statements || {}).sort();
   if (!keys.length) return null;
   const lastKey = keys[keys.length - 1];
@@ -693,10 +1045,12 @@ function estimateBalance(now = Date.now(), ledger = loadLedger(), bills = siggyB
   const incomeTotal = incomes.reduce((s, x) => s + x.total, 0);
 
   const outRows = ledger.txs.filter((t) => t.ok && t.at >= since && t.at <= now);
-  const out = outRows.reduce((s, t) => s + t.amount, 0);
+  // Debits the bank listed that never came by email (debit card, ATM, auto-debit).
+  const liveOut = liveView(ledger).filter((r) => r.dir === 'out' && !r.dupEmail && !r.inStatement && r.at >= since && r.at <= now);
+  const out = outRows.reduce((s, t) => s + t.amount, 0) + liveOut.reduce((s, r) => s + r.amount, 0);
   const siggyIn = billSums(bills.filter((b) => b.at >= since && b.at <= now)).paid;
   const estimate = last.summary.closing + incomeTotal + siggyIn - out;
-  return { asOf: lastKey, closing: last.summary.closing, incomes, siggyIn, out, outCount: outRows.length, estimate };
+  return { source: 'estimate', asOf: lastKey, closing: last.summary.closing, incomes, siggyIn, out, outCount: outRows.length + liveOut.length, estimate };
 }
 
 /** What the web page needs: no account digits, no Gmail/Discord bookkeeping. */
@@ -709,6 +1063,9 @@ function webData() {
     lastSyncMs: ledger.lastSyncMs,
     txs: ledger.txs.map(({ id, at, type, payee, amount, ok, remarks, category }) => ({ id, at, type, payee, amount, ok, remarks, category })),
     statements: Object.fromEntries(Object.entries(ledger.statements || {}).map(([k, s]) => [k, { summary: s.summary, rows: s.rows }])),
+    live: liveView(ledger).map(({ id, at, dir, amount, desc, party, pending, inStatement, dupEmail }) => ({ id, at, dir, amount, desc: desc || '', party, pending: !!pending, inStatement, dupEmail: dupEmail || null })),
+    lastLiveSync: ledger.lastLiveSync || null,
+    liveSync: require('./bca-sync.cjs').status(),
   };
 }
 
@@ -719,7 +1076,8 @@ async function sendDailyRecap(client) {
   if (!enabled()) return;
   await pollAndNotify(client).catch((e) => console.error('[BCA] poll before recap failed:', e.message));
   const { start, end } = wibRange('hari');
-  if (!loadLedger().txs.some((t) => t.ok && t.at >= start && t.at < end)) return;
+  const l = loadLedger();
+  if (!l.txs.some((t) => t.ok && t.at >= start && t.at < end) && !liveView(l).some((r) => r.at >= start && r.at < end)) return;
   const owner = await client.users.fetch(env().ownerId);
   await owner.send({ content: recapText('hari'), allowedMentions: { parse: [] } });
 }
@@ -733,7 +1091,9 @@ async function sendMonthlyRecap(client) {
 module.exports = {
   enabled, sync, pollAndNotify, handleOwnerDM, sendDailyRecap, sendMonthlyRecap,
   recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner, estimateBalance, incomeCommand,
+  ingestLiveStatement, recordLiveSyncStatus, liveView, suggestBillMatches, suggestionText, siggyBills, isValidSyncStatus, syncCommandText,
+  parseLiveStatement, liveDay,
   // exported for tests
   htmlToText, fields, parseAmount, parseWibDate, parseEmail, wibRange, txLine,
-  _listIds: listIds, _fetchMessage: fetchMessage,
+  _listIds: listIds, _fetchMessage: fetchMessage, _updateLedger: updateLedger,
 };

@@ -6,8 +6,14 @@ export type Statement = { summary: { opening?: number; inSum: number; inCount: n
 // Siggy split bills the owner created; his own share is already left out.
 export type Bill = { id: string; at: number; title: string; people: { name: string; amount: number; paid: boolean }[] };
 // Floor estimate of the balance now (see estimateBalance in the bot).
-export type Estimate = { asOf: string; closing: number; incomes: { payer: string; amount: number; months: string[]; total: number; auto: boolean }[]; siggyIn: number; out: number; outCount: number; estimate: number };
-export type FinanceData = { lastSyncMs: number; txs: Tx[]; statements: Record<string, Statement>; siggy?: Bill[]; estimate?: Estimate | null };
+// source 'live' = myBCA's own balance from the agent sync, minus email debits after it.
+export type Estimate = { source?: 'estimate' | 'live'; liveBalance?: number; liveAt?: number; asOf: string | null; closing: number | null; incomes: { payer: string; amount: number; months: string[]; total: number; auto: boolean }[]; siggyIn: number; out: number; outCount: number; estimate: number };
+// Rows from the myBCA agent. inStatement = an e-statement covers that month (it wins);
+// dupEmail = the email row this debit also appears as.
+export type LiveRow = { id: string; at: number; dir: 'in' | 'out'; amount: number; desc: string; party: string; pending: boolean; inStatement: boolean; dupEmail: string | null };
+export type LastLiveSync = { at: number; status: 'ok' | 'login_required' | 'error'; added: number; total?: number; message: string | null };
+export type LiveSyncState = { pending: boolean; pendingReasons: string[]; lastTriggerMs: number | null; lastPollMs: number | null; agentOnline: boolean };
+export type FinanceData = { lastSyncMs: number; txs: Tx[]; statements: Record<string, Statement>; siggy?: Bill[]; estimate?: Estimate | null; live?: LiveRow[]; lastLiveSync?: LastLiveSync | null; liveSync?: LiveSyncState };
 
 // The bot's local HTTP server; same host as BOT_REFRESH_URL (see ../page.tsx).
 export function botUrl(pathname: string) {

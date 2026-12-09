@@ -1,0 +1,169 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { setupLedgerEnv, resetLedger, wibAt } = require('./helpers.cjs');
+
+setupLedgerEnv();
+const fin = require('../lib/bca-finance.cjs');
+
+const NOW = wibAt('2026-12-09', 15);
+
+// Shapes the agent may send. Names and amounts are invented.
+const apiPayload = (rows, extra = {}) => ({
+  status: 'ok', start: '2026-12-03', end: '2026-12-09', account4: '0000',
+  statement: { output_schema: { transactions: rows, ...extra } },
+});
+const R = (date, type, amount, name, trailer = '') => ({ date, type, amount, name, trailer });
+
+test.beforeEach(() => resetLedger());
+
+test('parses nested output_schema rows with C/D, dates and closing balance', () => {
+  const p = fin.parseLiveStatement({ output_schema: { endingBalance: '1,500,000.00', transactions: [
+    R('08/12', 'C', '250,000.00', 'ALICE CONTOH', 'TRSF E-BANKING CR'),
+    R('2026-12-09', 'D', 75000, '', 'QRIS WARUNG CONTOH'),
+    R('PEND', 'D', '10.000,00', 'TOKO CONTOH'),
+  ] } }, { endKey: '2026-12-09', nowMs: NOW });
+  assert.equal(p.error, undefined);
+  assert.equal(p.invalid, 0);
+  assert.deepEqual(p.rows.map((r) => [r.day, r.dir, r.amount, r.pending]), [
+    ['2026-12-08', 'in', 250000, false], ['2026-12-09', 'out', 75000, false], ['2026-12-09', 'out', 10000, true]]);
+  assert.equal(p.rows[0].party, 'ALICE CONTOH');
+  assert.equal(p.balance, 1500000);
+});
+
+test('accepts the rendered-table form and other key spellings, rejects junk rows', () => {
+  const p = fin.parseLiveStatement({ data: { mutasi: [
+    { date: '05/12/2026', description: 'TRSF E-BANKING CR\n50000.00\nBOB CONTOH', amount: '50,000.00', balance: '200,000.00', direction: 'credit' },
+    { TransactionDate: '06/12', TransactionType: 'DB', TransactionAmount: '-20,000.00', Trailer: 'BIAYA' },
+    { date: '07/12', amount: '1,000.00', direction: 'unknown' },          // no direction
+    { date: 'kemarin', type: 'C', amount: '1,000.00' },                   // bad date
+    { date: '07/12', type: 'C', amount: 'abc' },                          // bad amount
+  ] } }, { endKey: '2026-12-09', nowMs: NOW });
+  assert.equal(p.rows.length, 2);
+  assert.equal(p.invalid, 3);
+  assert.equal(p.rows[0].party, 'BOB CONTOH');
+  assert.equal(p.rows[1].dir, 'out');
+});
+
+test('"dd/mm" in early January belongs to last year when the window ends in January', () => {
+  assert.deepEqual(fin.liveDay('30/12', '2027-01-02'), { day: '2026-12-30' });
+  assert.deepEqual(fin.liveDay('02/01', '2027-01-02'), { day: '2027-01-02' });
+});
+
+test('unknown payload shape is refused; an empty known list is a valid empty window', () => {
+  assert.ok(fin.parseLiveStatement({ foo: 1 }).error);
+  assert.ok(fin.ingestLiveStatement({ statement: { weird: [{ x: 1 }] } }, { nowMs: NOW }).error);
+  const e = fin.parseLiveStatement({ transactions: [] });
+  assert.deepEqual(e.rows, []);
+});
+
+test('an unreadable payload does not wipe rows already stored', () => {
+  fin.ingestLiveStatement(apiPayload([R('08/12', 'C', 1000, 'X')]), { nowMs: NOW });
+  fin.ingestLiveStatement({ status: 'ok', start: '2026-12-03', end: '2026-12-09', statement: { nope: true } }, { nowMs: NOW });
+  assert.equal(fin.loadLedger().live.rows.length, 1);
+});
+
+test('re-syncing an overlapping window does not double count', () => {
+  const rows = [R('07/12', 'C', 100000, 'ALICE CONTOH'), R('08/12', 'D', 30000, 'TOKO CONTOH'), R('08/12', 'D', 30000, 'TOKO CONTOH')];
+  const a = fin.ingestLiveStatement(apiPayload(rows), { nowMs: NOW });
+  assert.equal(a.added.length, 3); // two identical debits on one day are two rows
+  const b = fin.ingestLiveStatement(apiPayload([...rows, R('09/12', 'C', 5000, 'BOB CONTOH')]), { nowMs: NOW + 60e3 });
+  assert.equal(b.added.length, 1);
+  assert.equal(b.added[0].party, 'BOB CONTOH');
+  const l = fin.loadLedger();
+  assert.equal(l.live.rows.length, 4);
+  assert.equal(l.lastLiveSync.status, 'ok');
+  assert.equal(l.lastLiveSync.added, 1);
+});
+
+test('a pending row that later posts with its date is not new again', () => {
+  fin.ingestLiveStatement(apiPayload([R('PEND', 'C', 42000, 'ALICE CONTOH')]), { nowMs: NOW });
+  const b = fin.ingestLiveStatement(apiPayload([R('09/12', 'C', 42000, 'ALICE CONTOH')]), { nowMs: NOW + 3600e3 });
+  assert.equal(b.added.length, 0);
+  const rows = fin.loadLedger().live.rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].pending, false);
+});
+
+test('rows outside the new window are kept', () => {
+  fin.ingestLiveStatement({ ...apiPayload([R('01/12', 'C', 7000, 'OLD CONTOH')]), start: '2026-11-25', end: '2026-12-01' }, { nowMs: NOW });
+  fin.ingestLiveStatement(apiPayload([R('08/12', 'C', 8000, 'NEW CONTOH')]), { nowMs: NOW });
+  assert.deepEqual(fin.loadLedger().live.rows.map((r) => r.party).sort(), ['NEW CONTOH', 'OLD CONTOH']);
+});
+
+test('a live debit that also came by email is marked dupEmail and not counted twice in the estimate', () => {
+  fin._updateLedger((l) => {
+    l.txs.push({ id: 'mail1', at: wibAt('2026-12-08', 9), type: 'Transfer', payee: 'TOKO CONTOH', amount: 30000, ok: true, notified: true });
+    l.statements['2026-11'] = { account4: '0000', importedAt: NOW, summary: { inSum: 0, inCount: 0, outSum: 0, outCount: 0, closing: 1000000 }, rows: [] };
+  });
+  // No closing balance in this payload, so the estimate path (not live balance) is used.
+  fin.ingestLiveStatement(apiPayload([R('08/12', 'D', 30000, 'TOKO CONTOH'), R('08/12', 'D', 12000, 'DEBIT CARD CONTOH')]), { nowMs: NOW });
+  const view = fin.liveView();
+  assert.equal(view.find((r) => r.amount === 30000).dupEmail, 'mail1');
+  assert.equal(view.find((r) => r.amount === 12000).dupEmail, undefined);
+  const est = fin.estimateBalance(NOW, fin.loadLedger(), []);
+  assert.equal(est.source, 'estimate');
+  assert.equal(est.out, 30000 + 12000); // email 30k once + the debit only the bank saw
+});
+
+test('a month with an e-statement uses the e-statement, not the live rows', () => {
+  fin._updateLedger((l) => {
+    l.statements['2026-12'] = { account4: '0000', importedAt: NOW, summary: { inSum: 1, inCount: 1, outSum: 0, outCount: 0, closing: 1 }, rows: [] };
+  });
+  fin.ingestLiveStatement(apiPayload([R('08/12', 'C', 9000, 'ALICE CONTOH')]), { nowMs: NOW });
+  assert.equal(fin.liveView()[0].inStatement, true);
+});
+
+test('live balance becomes the balance now, minus email debits after the sync', () => {
+  fin.ingestLiveStatement(apiPayload([R('08/12', 'C', 9000, 'ALICE CONTOH')], { endingBalance: 800000 }), { nowMs: NOW });
+  fin._updateLedger((l) => { l.txs.push({ id: 'mail2', at: NOW + 60e3, type: 'QRIS', payee: 'X', amount: 50000, ok: true, notified: true }); });
+  const est = fin.estimateBalance(NOW + 120e3, fin.loadLedger(), []);
+  assert.equal(est.source, 'live');
+  assert.equal(est.estimate, 750000);
+});
+
+test('recap and web data include live money in and out', () => {
+  const day = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
+  const [y, m, d] = day.split('-');
+  fin.ingestLiveStatement({ status: 'ok', end: day, statement: { transactions: [R(`${d}/${m}`, 'C', 123000, 'ALICE CONTOH'), R(`${d}/${m}`, 'D', 4000, 'TOKO CONTOH')] } });
+  const text = fin.recapText('hari');
+  assert.match(text, /mutasi myBCA \(live\)/);
+  assert.match(text, /Masuk: \*\*Rp123\.000\*\*/);
+  const web = fin.webData();
+  assert.equal(web.live.length, 2);
+  assert.equal(web.lastLiveSync.status, 'ok');
+  assert.ok(web.liveSync && typeof web.liveSync.agentOnline === 'boolean');
+  assert.equal(y.length, 4);
+});
+
+test('credit matching an unpaid bill becomes a suggestion only; bills are untouched', () => {
+  const bills = [
+    { id: 'inv1', at: NOW, title: 'Makan', people: [{ name: 'Alice', amount: 45000, paid: false }, { name: 'Bob', amount: 45000, paid: true }] },
+    { id: 'inv2', at: NOW, title: 'Bensin', people: [{ name: 'Carol', amount: 20000, paid: false }] },
+    { id: 'inv3', at: NOW, title: 'Tol', people: [{ name: 'Carol', amount: 15000, paid: false }] },
+  ];
+  const before = JSON.stringify(bills);
+  const credits = [
+    { dir: 'in', amount: 45000, day: '2026-12-09', party: 'ALICE CONTOH', desc: '' },
+    { dir: 'in', amount: 35000, day: '2026-12-09', party: 'SOMEONE', desc: '' },   // Carol's two bills summed
+    { dir: 'in', amount: 99999, day: '2026-12-09', party: 'NOBODY', desc: '' },
+    { dir: 'in', amount: 45000, day: '2026-11-01', party: 'ALICE', desc: '' },     // too old
+    { dir: 'out', amount: 45000, day: '2026-12-09', party: 'ALICE', desc: '' },    // money out
+  ];
+  const s = fin.suggestBillMatches(credits, bills, { nowMs: NOW });
+  assert.equal(s.length, 2);
+  assert.equal(s[0].matches[0].name, 'Alice');
+  assert.equal(s[0].matches[0].nameHit, true);
+  assert.equal(s[1].matches[0].name, 'Carol');
+  assert.equal(s[1].matches[0].bills.length, 2);
+  assert.equal(JSON.stringify(bills), before);
+  assert.match(fin.suggestionText(s[0]), /Cuma saran, gak ada yang ditandai lunas/);
+});
+
+test('login_required / error are recorded without touching rows', () => {
+  fin.ingestLiveStatement(apiPayload([R('08/12', 'C', 1000, 'X')]), { nowMs: NOW });
+  fin.recordLiveSyncStatus('login_required', 'tab not logged in\u0000', NOW + 1);
+  const l = fin.loadLedger();
+  assert.equal(l.lastLiveSync.status, 'login_required');
+  assert.equal(l.lastLiveSync.message, 'tab not logged in');
+  assert.equal(l.live.rows.length, 1);
+});

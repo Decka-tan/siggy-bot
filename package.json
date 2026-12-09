@@ -18,7 +18,8 @@
     "extract:users": "tsx scripts/extract-discord-users.ts",
     "extract:events": "tsx scripts/extract-discord-events.ts",
     "extract:events:v2": "tsx scripts/extract-discord-events-v2.ts",
-    "refresh:nominations": "node scripts/refresh-nomination-cache.cjs"
+    "refresh:nominations": "node scripts/refresh-nomination-cache.cjs",
+    "test:finance": "node --test discord-bot/test/*.test.cjs lib/mybca-sync-proxy.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1058.0",

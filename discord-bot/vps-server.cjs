@@ -12,6 +12,7 @@ const { Client, GatewayIntentBits, REST, Routes, EmbedBuilder, ActionRowBuilder,
 const cron = require('node-cron');
 const { guardInteraction } = require('./lib/interaction-guard.cjs');
 const bcaFinance = require('./lib/bca-finance.cjs');
+const bcaSync = require('./lib/bca-sync.cjs');
 const fs = require('fs');
 const path = require('path');
 
@@ -2265,6 +2266,15 @@ function tokenMatches(supplied) {
 }
 
 const MAX_BODY_BYTES = 16 * 1024;
+
+// Owner DMs from the live BCA sync (login needed, payment suggestions).
+const bcaSyncHandler = bcaSync.createHandler({
+  finance: bcaFinance,
+  notifyOwner: async (text) => {
+    const owner = await client.users.fetch(process.env.BCA_OWNER_ID);
+    await owner.send({ content: text, allowedMentions: { parse: [] } });
+  },
+});
 const loginLinkSentAt = new Map(); // discordId -> ms, rate limit for /api/send-login-link
 
 const server = http.createServer((req, res) => {
@@ -2423,6 +2433,8 @@ const server = http.createServer((req, res) => {
     // leaves this process.
     const u = new URL(req.url, 'http://local');
     const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    // myBCA agent long-poll / statement upload / Sync button (lib/bca-sync.cjs).
+    if (bcaSyncHandler(req, res, u)) return;
     if (u.pathname === '/api/finance/data' && req.method === 'GET') {
       if (!bcaFinance.isOwner(u.searchParams.get('viewer'))) return reply(403, { error: 'forbidden' });
       try { return reply(200, bcaFinance.webData()); }

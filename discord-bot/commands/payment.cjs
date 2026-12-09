@@ -18,6 +18,9 @@ const {
   markParticipantPaid,
   markParticipantPaidByIndex,
 } = require('../utils/invoice-db.cjs');
+// A claim or proof on the BCA owner's own bill = money about to land in BCA:
+// ask the myBCA agent for a fresh statement (suggestion only, never marks paid).
+const bcaSync = require('../lib/bca-sync.cjs');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -498,6 +501,7 @@ async function handleBayarConfirmBills(interaction) {
   };
   pendingClaims.set(interaction.user.id, claimData);
   console.log(`[Payment] Batch claim SET for ${interaction.user.id}: ${items.length} invoice, Rp ${total}`);
+  bcaSync.requestForCreator(creatorId, 'bayar');
 
   // The name is already on the bills — the member cache is often cold and was
   // leaving "Transfer ke:" with a blank recipient.
@@ -687,6 +691,7 @@ async function handleBayarSelectPerson(interaction) {
   };
   pendingClaims.set(interaction.user.id, claimData);
   console.log(`[Payment] Pending claim SET for ${interaction.user.id}:`, claimData);
+  bcaSync.requestForCreator(invoice.creator.id, 'bayar');
 
   // Build payment info message
   let description = `💵 **Bayar untuk: ${groupName}**\n`;
@@ -918,6 +923,7 @@ async function forwardUnclaimedProof(client, payer, creatorId, files) {
           if (kept.length + files.length > MAX_PROOF_FILES) return 'full';
           await prev.edit({ attachments: kept, files });
           console.log(`[Payment Proof DM] Proof from ${payer.username} appended to open forward for ${creatorId}`);
+          bcaSync.requestForCreator(creatorId, 'proof');
           return 'appended';
         }
       } catch (err) {
@@ -947,6 +953,7 @@ async function forwardUnclaimedProof(client, payer, creatorId, files) {
     });
     openForwards.set(key, { messageId: sent.id, timestamp: Date.now() });
     console.log(`[Payment Proof DM] Unclaimed proof from ${payer.username} forwarded to ${creatorId}`);
+    bcaSync.requestForCreator(creatorId, 'proof');
     return 'sent';
   } catch (err) {
     console.log(`[Payment Proof DM] Could not forward unclaimed proof:`, err.message);
@@ -1154,6 +1161,7 @@ async function handlePaymentProofDM(message, client) {
 
     // Clear pending
     pendingClaims.delete(message.author.id);
+    bcaSync.requestForCreator(pending.creatorId, 'proof');
 
   } catch (err) {
     console.log(`[Payment] Error forwarding proof:`, err.message);
