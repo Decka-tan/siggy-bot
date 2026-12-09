@@ -176,6 +176,39 @@ function createHandler(deps) {
       return true;
     }
 
+    // One-off maintenance, internal token only: fill categories on old rows
+    // (manual ones untouched). Answers aggregate counts, never names or amounts.
+    if (url.pathname === '/api/finance/categorize-backfill' && req.method === 'POST') {
+      readJson(req, 4 * 1024).then(async (body) => {
+        if (!finance.enabled()) return reply(503, { error: 'finance tracker off' });
+        return reply(200, await finance.backfillCategories({ ai: body.ai !== false }));
+      }).catch((e) => { console.error('[BCA categorize] backfill failed:', e.message); reply(500, { error: 'internal' }); });
+      return true;
+    }
+
+    // Re-send suggestion embeds for credits since a date (e.g. after old plain
+    // DMs were deleted). Credits that already have a suggestion are skipped.
+    if (url.pathname === '/api/finance/resend-suggestions' && req.method === 'POST') {
+      readJson(req, 4 * 1024).then(async (body) => {
+        if (!finance.enabled()) return reply(503, { error: 'finance tracker off' });
+        const since = typeof body.since === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.since) ? body.since : null;
+        if (!since) return reply(400, { error: 'since must be YYYY-MM-DD' });
+        const ledger = finance.loadLedger();
+        const done = new Set(Object.values(ledger.suggestions || {}).map((x) => x.credit && x.credit.id).filter(Boolean));
+        const credits = finance.liveView(ledger).filter((r) => r.dir === 'in' && r.day >= since && !done.has(r.id));
+        const days = Math.ceil((now() - Date.parse(`${since}T00:00:00+07:00`)) / 86400e3) + 1;
+        const found = finance.suggestBillMatches(credits, undefined, { nowMs: now(), maxAgeDays: Math.max(1, days) });
+        const suggest = deps.suggest || require('./bca-suggest.cjs');
+        let sent = 0;
+        for (const s of found) {
+          try { await deps.notifyOwner(suggest.suggestionMessage(finance, s, now())); sent++; }
+          catch (e) { console.error('[BCA sync] resend DM failed:', e.message); }
+        }
+        return reply(200, { ok: true, credits: credits.length, matched: found.length, sent });
+      }).catch((e) => { console.error('[BCA sync] resend failed:', e.message); reply(500, { error: 'internal' }); });
+      return true;
+    }
+
     if (url.pathname === '/api/finance/sync-statement' && req.method === 'POST') {
       readJson(req, MAX_STATEMENT_BYTES).then(async (body) => {
         if (!finance.enabled()) return reply(503, { error: 'finance tracker off' });

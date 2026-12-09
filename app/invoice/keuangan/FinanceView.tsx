@@ -31,6 +31,10 @@ function groupSum<T>(rows: T[], key: (r: T) => string, val: (r: T) => number) {
 
 // Pastel set from the references: lime, mint, lavender, sky, pink, peach...
 const CAT_COLORS = ['#E8FF5A', '#7DF9C6', '#B9A6FF', '#7CC8FF', '#FF9ECF', '#FFB86B', '#5EEAD4', '#F87171', '#A3E635', '#E879F9'];
+// Standard categories keep one colour each (same list as lib/bca-categorize.cjs).
+const STANDARD = ['Makan', 'Jajan & Kopi', 'Transport', 'Belanja', 'Tagihan & Pulsa', 'Langganan & Digital', 'Transfer'];
+const STD_COLORS: Record<string, string> = { Makan: '#FFB86B', 'Jajan & Kopi': '#E8FF5A', Transport: '#7CC8FF', Belanja: '#FF9ECF', 'Tagihan & Pulsa': '#B9A6FF', 'Langganan & Digital': '#5EEAD4', Transfer: '#A1A1AA' };
+const payeeKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const UNCAT = 'belum dikategoriin';
 // BCA trailer without the amount and name the row already shows:
 // "0912/FTSCY/WS95051 45000.00 ALICE" -> "0912/FTSCY/WS95051", "TGL: 0912 QR 123 12000.00TOKO" -> "TGL: 0912 QR 123".
@@ -68,7 +72,15 @@ type Mode = 'keluar' | 'masuk';
 type Row = { key: string; at: number; title: string; sub: string; amount: number; dir: 'in' | 'out'; tx?: Tx; color: string };
 
 export default function FinanceView({ data }: { data: FinanceData }) {
-  const [txs, setTxs] = useState<Tx[]>(data.txs);
+  // Email rows plus live debits the email never showed (debit card, ATM...), so
+  // categories cover every rupiah out. Duplicates of email rows are left out.
+  const [txs, setTxs] = useState<Tx[]>(() => [
+    ...data.txs,
+    ...(data.live ?? []).filter(r => r.dir === 'out' && !r.dupEmail && !r.inStatement).map(r => ({
+      id: r.id, at: r.at, type: r.label || 'Mutasi myBCA', payee: r.party, amount: r.amount, ok: true,
+      remarks: r.pending ? 'pending' : null, category: r.category ?? null, categorySource: r.categorySource ?? null, live: true,
+    })),
+  ]);
   const statements = data.statements;
   const bills: Bill[] = data.siggy ?? [];
   const est = data.estimate;
@@ -117,8 +129,9 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   const inSum = st ? st.summary.inSum : null;
   const inShown = inSum ?? billPaid;
 
-  const categories = useMemo(() => [...new Set(txs.map(t => t.category).filter(Boolean) as string[])].sort(), [txs]);
-  const catColor = (c: string) => (c === UNCAT ? '#52525B' : CAT_COLORS[[...c].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % CAT_COLORS.length]);
+  const standard = data.standardCategories?.length ? data.standardCategories : STANDARD;
+  const categories = useMemo(() => [...standard, ...[...new Set(txs.map(t => t.category).filter(Boolean) as string[])].filter(c => !standard.includes(c)).sort()], [txs, standard]);
+  const catColor = (c: string) => (c === UNCAT ? '#52525B' : STD_COLORS[c] || CAT_COLORS[[...c].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % CAT_COLORS.length]);
   const byCat = groupSum(monthTx, t => t.category || UNCAT, t => t.amount);
   const inBy = st ? groupSum(stIn, r => r.party, r => r.amount) : groupSum(billPeople.filter(p => p.paid), p => p.name, p => p.amount);
 
@@ -156,7 +169,8 @@ export default function FinanceView({ data }: { data: FinanceData }) {
 
   async function saveCategory(t: Tx, value: string) {
     setEditing(null);
-    const category = value.trim().toLowerCase() || null;
+    const typed = value.trim().replace(/\s+/g, ' ');
+    const category = (typed && (standard.find(c => c.toLowerCase() === typed.toLowerCase()) || typed.toLowerCase())) || null;
     if ((t.category || null) === category) return;
     setSaving(t.id);
     setError(null);
@@ -168,7 +182,11 @@ export default function FinanceView({ data }: { data: FinanceData }) {
       });
       if (!res.ok) throw new Error(String(res.status));
       // Same rule as the bot: this row, plus older uncategorised rows to the same payee.
-      setTxs(prev => prev.map(x => (x.id === t.id ? { ...x, category } : category && !x.category && x.payee.toUpperCase() === t.payee.toUpperCase() ? { ...x, category } : x)));
+      // Same rule as the bot: this row, plus the same merchant elsewhere unless set by hand.
+      const saved = (await res.json().catch(() => ({}))) as { category?: string | null };
+      const c = saved.category === undefined ? category : saved.category;
+      setTxs(prev => prev.map(x => (x.id === t.id ? { ...x, category: c ?? null, categorySource: category ? 'manual' : c ? 'rule' : null }
+        : c && x.categorySource !== 'manual' && !(x.category && !x.categorySource) && payeeKey(x.payee) === payeeKey(t.payee) ? { ...x, category: c, categorySource: 'manual' } : x)));
     } catch {
       setError('Kategori gagal disimpen. Coba lagi.');
     } finally {

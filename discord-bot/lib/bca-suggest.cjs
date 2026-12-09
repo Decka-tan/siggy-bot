@@ -36,7 +36,7 @@ function saveSuggestion(finance, s, nowMs = Date.now()) {
   const rec = {
     createdAt: nowMs,
     status: 'open',
-    credit: { amount: c.amount, day: c.day, pending: !!c.pending, party: c.party || null, label: c.label || null, desc: c.desc || null },
+    credit: { id: c.id || null, amount: c.amount, day: c.day, pending: !!c.pending, party: c.party || null, label: c.label || null, desc: c.desc || null },
     candidates: s.matches.slice(0, MAX_CANDIDATES).map((m) => ({
       name: m.name, nameHit: !!m.nameHit, total: m.total,
       items: m.bills.map((b) => ({ invoiceId: b.id, idx: b.idx, amount: b.amount, title: b.title })),

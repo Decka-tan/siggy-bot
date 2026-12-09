@@ -22,6 +22,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const estatement = require('./bca-estatement.cjs');
+const cat = require('./bca-categorize.cjs');
 
 // BCA_LEDGER_FILE only for tests, so they never touch the real ledger.
 const LEDGER_FILE = process.env.BCA_LEDGER_FILE || path.join(__dirname, '..', 'data', 'bca-ledger.enc');
@@ -305,17 +306,20 @@ async function sync() {
       fresh.push(row);
     }
     if (ids.length) console.log(`[BCA] synced ${ids.length - skipped} new, ${skipped} skipped${firstRun ? ' (backfill)' : ''}`);
-    return updateLedger((ledger) => {
+    const pending = updateLedger((ledger) => {
       const have = new Set(ledger.txs.map((t) => t.id));
       for (const row of fresh) {
         if (have.has(row.id)) continue;
-        row.category = ledger.categoryByPayee[payeeKey(row.payee)] || null;
+        row.category = null;
+        cat.categorizeRow(ledger, row); // merchant memory, then keyword rules
         ledger.txs.push(row);
       }
       ledger.txs.sort((a, b) => a.at - b.at);
       ledger.lastSyncMs = startedAt;
       return ledger.txs.filter((t) => !t.notified);
     });
+    if (fresh.length) scheduleAiCategories();
+    return pending;
   } finally {
     syncing = false;
   }
@@ -741,7 +745,7 @@ function ingestLiveStatement(payload, { nowMs = Date.now() } = {}) {
   const end = endKey >= (days[days.length - 1] || '') ? endKey : days[days.length - 1];
   const account4 = /^\d{4}$/.test(String(p.account4 || '')) ? String(p.account4) : null;
 
-  return updateLedger((ledger) => {
+  const result = updateLedger((ledger) => {
     const live = ledger.live || { rows: [], balance: null, account4: null };
     const inWindow = (r) => r.pending || (r.day >= start && r.day <= end);
     const prev = live.rows.filter(inWindow);
@@ -753,10 +757,14 @@ function ingestLiveStatement(payload, { nowMs = Date.now() } = {}) {
     for (const r of rows) {
       const hit = pool.find((x) => !x.used && normDesc(x.r) === normDesc(r)
         && (x.r.pending || r.pending || Math.abs(dayStart(x.r.day) - dayStart(r.day)) <= 3 * DAY_MS));
-      if (hit) { hit.used = true; r.seenAt = hit.r.seenAt; }
+      if (hit) {
+        hit.used = true; r.seenAt = hit.r.seenAt;
+        if (cat.isManual(hit.r)) { r.category = hit.r.category; r.categorySource = 'manual'; }
+      }
       else { r.seenAt = nowMs; added.push(r); }
       r.at = dayStart(r.day);
     }
+    for (const r of rows) cat.categorizeRow(ledger, r);
     live.rows = [...keep, ...rows].sort((a, b) => a.at - b.at).slice(-LIVE_MAX_ROWS);
     // myBCA's own balance API (sent by the agent) beats anything derived.
     const apiBal = p.balance && typeof p.balance === 'object' ? Number(p.balance.amount) : NaN;
@@ -768,6 +776,8 @@ function ingestLiveStatement(payload, { nowMs = Date.now() } = {}) {
     ledger.lastLiveSync = { at: nowMs, status: 'ok', added: added.length, total: rows.length, invalid: parsed.invalid, start, end, hasBalance: hasApiBal, message: null };
     return { added, total: rows.length, invalid: parsed.invalid, balance: hasApiBal ? apiBal : parsed.balance, hasBalance: hasApiBal, window: { start, end } };
   });
+  if (!result.error) scheduleAiCategories();
+  return result;
 }
 
 /** Record a sync that did not bring data (login_required / error). */
@@ -826,6 +836,40 @@ function suggestBillMatches(credits, bills = siggyBills(), { nowMs = Date.now(),
     if (matches.length) out.push({ credit: c, matches: matches.sort((a, b) => Number(b.nameHit) - Number(a.nameHit)).slice(0, 5) });
   }
   return out;
+}
+
+// Layer 3 (LLM) runs in the background after new rows; never blocks a sync.
+let aiTimer = null;
+function scheduleAiCategories(delayMs = 5_000) {
+  if (!process.env.OPENAI_API_KEY || aiTimer) return;
+  aiTimer = setTimeout(() => {
+    aiTimer = null;
+    cat.runAiFallback(updateLedger).then((r) => { if (r.asked) console.log(`[BCA categorize] asked ${r.asked}, learned ${r.learned}`); });
+  }, delayMs);
+  aiTimer.unref?.();
+}
+
+/**
+ * One-off fill of every uncategorised row (manual ones untouched), then the
+ * LLM pass for what is left. Returns aggregate counts only.
+ */
+async function backfillCategories({ ai = true } = {}) {
+  const before = cat.categoryStats(loadLedger());
+  const changed = updateLedger((ledger) => {
+    // Live rows stored before the trailer parser carry the bank label as party.
+    for (const r of (ledger.live && ledger.live.rows) || []) r.party = partyFromTrailer(r.desc) || r.party;
+    return cat.categorizeLedger(ledger).changed;
+  });
+  let aiResult = { asked: 0, learned: 0, skipped: true };
+  if (ai) {
+    // Up to a few batches; each asks only merchants not asked before.
+    for (let i = 0; i < 5; i++) {
+      const r = await cat.runAiFallback(updateLedger);
+      aiResult = { asked: (aiResult.asked || 0) + r.asked, learned: (aiResult.learned || 0) + r.learned, error: r.error, skipped: r.skipped };
+      if (!r.asked || r.error || r.skipped) break;
+    }
+  }
+  return { before, after: cat.categoryStats(loadLedger()), changed, ai: aiResult };
 }
 
 const isValidSyncStatus = (s) => s === 'ok' || s === 'login_required' || s === 'error';
@@ -954,17 +998,31 @@ async function handleOwnerDM(message) {
  * Empty category clears this one row only. Returns null for an unknown id.
  */
 function setCategory(txId, raw) {
-  const cat = String(raw || '').trim().toLowerCase().slice(0, 40) || null;
+  const c = cat.canonicalCategory(raw);
   return updateLedger((ledger) => {
-    const t = ledger.txs.find((x) => x.id === txId);
+    const live = (ledger.live && ledger.live.rows) || [];
+    const t = ledger.txs.find((x) => x.id === txId) || live.find((x) => x.id === txId);
     if (!t) return null;
-    t.category = cat;
+    const name = 'payee' in t ? t.payee : (partyFromTrailer(t.desc) || t.party);
+    t.category = c;
+    t.categorySource = c ? 'manual' : null;
+    const key = cat.rememberManual(ledger, name, c);
     let also = 0;
-    if (cat) {
-      ledger.categoryByPayee[payeeKey(t.payee)] = cat;
-      for (const x of ledger.txs) if (!x.category && payeeKey(x.payee) === payeeKey(t.payee)) { x.category = cat; also++; }
+    if (c && 'payee' in t) ledger.categoryByPayee[payeeKey(t.payee)] = c; // older readers
+    if (!c && 'payee' in t) delete ledger.categoryByPayee[payeeKey(t.payee)];
+    if (key) {
+      // Same merchant elsewhere follows, unless set by hand already.
+      for (const x of [...ledger.txs, ...live]) {
+        if (x === t || cat.isManual(x)) continue;
+        const n = 'payee' in x ? x.payee : (partyFromTrailer(x.desc) || x.party);
+        if (cat.merchantKey(n) !== key) continue;
+        const before = x.category;
+        if (c) { x.category = c; x.categorySource = 'manual'; } else cat.categorizeRow(ledger, x);
+        if (x.category !== before) also++;
+      }
     }
-    return { payee: t.payee, category: cat, also };
+    if (!c) cat.categorizeRow(ledger, t);
+    return { payee: name, category: t.category, also };
   });
 }
 
@@ -1079,9 +1137,10 @@ function webData() {
     estimate: estimateBalance(Date.now(), ledger, siggy),
     siggy,
     lastSyncMs: ledger.lastSyncMs,
-    txs: ledger.txs.map(({ id, at, type, payee, amount, ok, remarks, category }) => ({ id, at, type, payee, amount, ok, remarks, category })),
+    txs: ledger.txs.map(({ id, at, type, payee, amount, ok, remarks, category, categorySource }) => ({ id, at, type, payee, amount, ok, remarks, category, categorySource: categorySource || (category ? 'manual' : null) })),
+    standardCategories: cat.STANDARD,
     statements: Object.fromEntries(Object.entries(ledger.statements || {}).map(([k, s]) => [k, { summary: s.summary, rows: s.rows }])),
-    live: liveView(ledger).map(({ id, at, dir, amount, desc, party, pending, inStatement, dupEmail }) => ({ id, at, dir, amount, desc: desc || '', party, pending: !!pending, inStatement, dupEmail: dupEmail || null })),
+    live: liveView(ledger).map(({ id, at, dir, amount, desc, party, label, pending, inStatement, dupEmail, category, categorySource }) => ({ id, at, dir, amount, desc: desc || '', party, label: label || null, pending: !!pending, inStatement, dupEmail: dupEmail || null, category: category || null, categorySource: categorySource || null })),
     lastLiveSync: ledger.lastLiveSync || null,
     liveSync: require('./bca-sync.cjs').status(),
   };
@@ -1111,6 +1170,7 @@ module.exports = {
   recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner, estimateBalance, incomeCommand,
   ingestLiveStatement, recordLiveSyncStatus, liveView, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
   parseLiveStatement, liveDay, partyFrom, partyFromTrailer,
+  backfillCategories, scheduleAiCategories,
   // exported for tests
   htmlToText, fields, parseAmount, parseWibDate, parseEmail, wibRange, txLine,
   _listIds: listIds, _fetchMessage: fetchMessage, _updateLedger: updateLedger,
