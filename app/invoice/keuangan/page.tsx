@@ -1,6 +1,5 @@
 import { notFound, redirect } from 'next/navigation';
 import { getMemberId } from '../lib/session';
-import { PAGE_CSS } from '../ui';
 import FinanceView from './FinanceView';
 import { botHeaders, botUrl, type FinanceData } from './lib';
 
@@ -27,12 +26,12 @@ export default async function FinancePage() {
   }
 
   return (
-    <div className="inv-bg min-h-screen text-text-primary">
-      <style dangerouslySetInnerHTML={{ __html: PAGE_CSS }} />
+    <div className="min-h-screen bg-[#09090B] text-zinc-50">
       {failed || !data ? (
-        <div className="mx-auto max-w-md px-4 py-24 text-center">
+        <div className="mx-auto max-w-md px-4 py-24 text-center" style={{ paddingTop: 'calc(env(safe-area-inset-top) + 96px)' }}>
+          <style dangerouslySetInnerHTML={{ __html: 'html,body{background-color:#09090B!important}' }} />
           <p className="text-lg font-bold">Siggy lagi gak bisa dihubungi</p>
-          <p className="mt-2 text-sm text-text-secondary">Data keuangan disimpen di bot. Coba refresh sebentar lagi.</p>
+          <p className="mt-2 text-sm text-zinc-400">Data keuangan disimpen di bot. Coba refresh sebentar lagi.</p>
         </div>
       ) : (
         <FinanceView data={data} />
