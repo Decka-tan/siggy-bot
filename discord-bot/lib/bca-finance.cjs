@@ -1051,8 +1051,8 @@ async function handleOwnerDM(message) {
  * Empty category clears this one row only. Returns null for an unknown id.
  */
 function setCategory(txId, raw) {
-  const c = cat.canonicalCategory(raw);
   return updateLedger((ledger) => {
+    const c = cat.canonicalCategory(raw, cat.knownCategories(ledger));
     const live = (ledger.live && ledger.live.rows) || [];
     const t = ledger.txs.find((x) => x.id === txId) || live.find((x) => x.id === txId);
     if (!t) return null;

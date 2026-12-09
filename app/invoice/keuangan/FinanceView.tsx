@@ -170,7 +170,9 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   async function saveCategory(t: Tx, value: string) {
     setEditing(null);
     const typed = value.trim().replace(/\s+/g, ' ');
-    const category = (typed && (standard.find(c => c.toLowerCase() === typed.toLowerCase()) || typed.toLowerCase())) || null;
+    // Same rule as the bot: standard names in their fixed form, custom names as typed
+    // ("Transfer ke Ortu"), reusing an existing category that only differs in casing.
+    const category = (typed && categories.find(c => c.toLowerCase() === typed.toLowerCase())) || typed || null;
     if ((t.category || null) === category) return;
     setSaving(t.id);
     setError(null);

@@ -18,11 +18,24 @@
 const STANDARD = ['Makan', 'Jajan & Kopi', 'Transport', 'Belanja', 'Tagihan & Pulsa', 'Langganan & Digital', 'Transfer'];
 const STANDARD_BY_LOWER = new Map(STANDARD.map((c) => [c.toLowerCase(), c]));
 
-/** "makan" -> "Makan"; custom names stay as typed (lowercase, like before). */
-function canonicalCategory(raw) {
+/**
+ * "makan" -> "Makan". A custom name keeps the casing it was typed with
+ * ("Transfer ke Ortu"), unless the same name already exists in another casing
+ * (`known`), then that one is reused so one category never splits in two.
+ */
+function canonicalCategory(raw, known = []) {
   const t = String(raw || '').trim().replace(/\s+/g, ' ').slice(0, 40);
   if (!t) return null;
-  return STANDARD_BY_LOWER.get(t.toLowerCase()) || t.toLowerCase();
+  const lower = t.toLowerCase();
+  return STANDARD_BY_LOWER.get(lower) || known.find((k) => typeof k === 'string' && k.toLowerCase() === lower) || t;
+}
+
+/** Every category name already used in the ledger (for canonicalCategory). */
+function knownCategories(ledger) {
+  const set = new Set();
+  for (const r of [...(ledger.txs || []), ...((ledger.live && ledger.live.rows) || [])]) if (r.category) set.add(r.category);
+  for (const m of Object.values(ledger.merchantCategories || {})) if (m && m.category) set.add(m.category);
+  return [...set];
 }
 
 const norm = (s) => ` ${String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim()} `;
@@ -221,6 +234,6 @@ function categoryStats(ledger) {
 }
 
 module.exports = {
-  STANDARD, canonicalCategory, merchantKey, ruleCategory, categorizeRow, categorizeLedger, rememberManual,
+  STANDARD, canonicalCategory, knownCategories, merchantKey, ruleCategory, categorizeRow, categorizeLedger, rememberManual,
   askLlm, runAiFallback, categoryStats, isManual, memory,
 };

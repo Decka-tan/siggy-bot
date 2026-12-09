@@ -46,7 +46,9 @@ test('merchant key never stores a bank label', () => {
 test('canonical names: standard ones capitalised, custom kept', () => {
   assert.equal(cat.canonicalCategory('makan'), 'Makan');
   assert.equal(cat.canonicalCategory('  jajan & KOPI '), 'Jajan & Kopi');
-  assert.equal(cat.canonicalCategory('Makan Siang'), 'makan siang');
+  assert.equal(cat.canonicalCategory('Transfer ke Ortu'), 'Transfer ke Ortu'); // custom keeps its casing
+  assert.equal(cat.canonicalCategory('transfer KE ortu', ['Transfer ke Ortu']), 'Transfer ke Ortu'); // reuse existing
+  assert.equal(cat.canonicalCategory('makan', ['makan']), 'Makan'); // standard wins over an old custom spelling
   assert.equal(cat.canonicalCategory(''), null);
 });
 
@@ -154,4 +156,14 @@ test('resend-suggestions sends embeds for credits since a date, once', async () 
     const again = await post({ since: '2026-12-01' });
     assert.equal(again.sent, 0);
   } finally { await new Promise((r) => server.close(r)); }
+});
+
+test('a custom category set by hand keeps its casing and is reused for the same merchant', () => {
+  fin._updateLedger((l) => { l.txs.push(tx('k1', 'ANDI CONTOH', 'Transfer to BCA Account'), tx('k2', 'ANDI CONTOH', 'Transfer to BCA Account')); cat.categorizeLedger(l); });
+  const r = fin.setCategory('k1', 'Kirim ke Keluarga');
+  assert.equal(r.category, 'Kirim ke Keluarga');
+  const l = fin.loadLedger();
+  assert.equal(l.txs.find((t) => t.id === 'k2').category, 'Kirim ke Keluarga');
+  assert.equal(l.merchantCategories['andi contoh'].category, 'Kirim ke Keluarga');
+  assert.equal(fin.setCategory('k2', 'kirim KE keluarga').category, 'Kirim ke Keluarga');
 });
