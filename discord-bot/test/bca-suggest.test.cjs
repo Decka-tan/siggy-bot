@@ -86,6 +86,9 @@ test('Lunasi settles that candidate through the locked writer, redraws, disables
   assert.match(final.embeds[0].description, /udah lunas duluan/);
   assert.ok(final.components[0].components.every((b) => b.disabled));
 
+  // The bank name that paid is remembered for this person.
+  assert.equal(fin.loadLedger().payerNames['alice contoh'], 'Carol');
+
   const again = fakeInteraction(id);
   await sug.handleButton(again, deps);
   assert.equal(again.out[0][0], 'update');
@@ -121,4 +124,17 @@ test('an error before anything is settled reopens the buttons', async () => {
   await sug.handleButton(it, deps);
   assert.equal(Object.values(fin.loadLedger().suggestions)[0].status, 'open');
   assert.equal(calls.marked.length, 0);
+});
+
+test('a candidate under its canonical name still settles the alias bill', async () => {
+  const { invoices, calls, deps } = world();
+  invoices.inv3 = { id: 'inv3', guildId: 'g1', creator: { id: OWNER }, participants: [{ username: 'clee', amount: 30000, paid: false }] };
+  const msg = sug.suggestionMessage(fin, {
+    credit: { dir: 'in', amount: 30000, day: '2026-12-09', party: 'STEFAN CONTOH', desc: '' },
+    matches: [{ name: 'Stefan', nameHit: true, total: 30000, bills: [{ id: 'inv3', idx: 0, amount: 30000, title: 'Bensin', name: 'clee' }] }],
+  });
+  const it = fakeInteraction(msg.components[0].components[0].custom_id);
+  await sug.handleButton(it, deps);
+  assert.deepEqual(calls.marked, [['inv3', 0]]);
+  assert.equal(fin.loadLedger().payerNames['stefan contoh'], 'Stefan');
 });

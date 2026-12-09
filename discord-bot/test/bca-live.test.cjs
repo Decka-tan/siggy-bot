@@ -149,12 +149,11 @@ test('credit matching an unpaid bill becomes a suggestion only; bills are untouc
     { dir: 'in', amount: 45000, day: '2026-11-01', party: 'ALICE', desc: '' },     // too old
     { dir: 'out', amount: 45000, day: '2026-12-09', party: 'ALICE', desc: '' },    // money out
   ];
-  const s = fin.suggestBillMatches(credits, bills, { nowMs: NOW });
-  assert.equal(s.length, 2);
+  const s = fin.suggestBillMatches(credits, bills, { nowMs: NOW, aliases: {}, payerNames: {} });
+  // SOMEONE sends Carol's exact total but is not Carol: no suggestion.
+  assert.equal(s.length, 1);
   assert.equal(s[0].matches[0].name, 'Alice');
   assert.equal(s[0].matches[0].nameHit, true);
-  assert.equal(s[1].matches[0].name, 'Carol');
-  assert.equal(s[1].matches[0].bills.length, 2);
   assert.equal(JSON.stringify(bills), before);
   assert.equal(s[0].matches[0].bills[0].idx, 0);
 });
@@ -214,4 +213,33 @@ test('a month window over an earlier 7-day window: no duplicates, nothing new tw
   assert.equal(r.added[0].party, 'PAYROLL CONTOH');
   assert.equal(fin.loadLedger().live.rows.length, 3);
   assert.equal(fin.ingestLiveStatement(realShape(month, '2026-12-01'), { nowMs: NOW + 120e3 }).added.length, 0);
+});
+
+test('amount alone is not enough; name, alias or learned bank name is', () => {
+  const bills = [
+    { id: 'i1', at: NOW, title: 'Kopi', people: [{ name: 'Reza', amount: 18000, paid: false, idx: 0 }, { name: 'Brian', amount: 18000, paid: false, idx: 1 }] },
+    { id: 'i2', at: NOW, title: 'Bensin', people: [{ name: 'Valdo', amount: 25000, paid: false, idx: 0 }, { name: 'clee', amount: 30000, paid: false, idx: 1 }] },
+    { id: 'i3', at: NOW, title: 'Tol', people: [{ name: 'Dian', amount: 12000, paid: false, idx: 0 }] },
+  ];
+  const aliases = { stefan: ['clee', 'clemor'] };
+  const credit = (party, amount) => ({ dir: 'in', amount, day: '2026-12-09', party, desc: '0912/FTSCY/WS1' });
+  const run = (c, payerNames = {}) => fin.suggestBillMatches([c], bills, { nowMs: NOW, aliases, payerNames });
+
+  assert.equal(run(credit('SILVESTER AXELDIO', 18000)).length, 0); // the reported bug
+  const v = run(credit('OSVALDO PRATAMA', 25000));
+  assert.deepEqual(v[0].matches.map((m) => m.name), ['Valdo']);
+  const st = run(credit('STEFAN CONTOH', 30000)); // alias of clee
+  assert.deepEqual(st[0].matches.map((m) => m.name), ['Stefan']);
+  assert.equal(st[0].matches[0].bills[0].name, 'clee');
+  assert.equal(run(credit('PT ANEKA JAYA', 12000)).length, 0);
+  const learned = run(credit('PT ANEKA JAYA', 12000), { 'pt aneka jaya': 'Dian' });
+  assert.deepEqual(learned[0].matches.map((m) => m.name), ['Dian']);
+  // a short bank word never counts as a name
+  assert.equal(run(credit('TRSF E-BANKING CR', 18000)).length, 0);
+});
+
+test('rememberPayer stores the bank name, not bank labels', () => {
+  assert.equal(fin.rememberPayer('TRSF E-BANKING CR', 'Reza'), null);
+  assert.equal(fin.rememberPayer('PT Aneka Jaya', 'Dian'), 'pt aneka jaya');
+  assert.deepEqual(fin.loadLedger().payerNames, { 'pt aneka jaya': 'Dian' });
 });

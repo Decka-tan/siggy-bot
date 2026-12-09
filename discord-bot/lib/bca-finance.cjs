@@ -810,32 +810,85 @@ function liveView(ledger = loadLedger()) {
 }
 
 /**
- * Credits that may be a friend paying back one of the owner's unpaid Siggy
- * bills: same amount as one unpaid share, or as everything one person still
- * owes. Suggestion only; nothing is marked paid.
+ * Credits that are a friend paying back one of the owner's unpaid Siggy bills:
+ * same amount as one unpaid share (or everything one person still owes) AND the
+ * sender's name matches that person. An amount alone is never enough (an
+ * Rp18.000 transfer from a stranger is not Reza's Rp18.000 share).
+ *
+ * A person's names: the participant name on the bill, its canonical name and
+ * every alias from invoices.json nameAliases, and bank account names the owner
+ * confirmed before (ledger.payerNames, learned by the Lunasi button).
+ * Suggestion only; nothing is marked paid.
  */
-function suggestBillMatches(credits, bills = siggyBills(), { nowMs = Date.now(), maxAgeDays = 3 } = {}) {
-  const owed = new Map(); // name -> [{ bill, amount }]
+function suggestBillMatches(credits, bills = siggyBills(), opts = {}) {
+  const { nowMs = Date.now(), maxAgeDays = 3 } = opts;
+  const aliases = opts.aliases || readAliases();
+  const payerNames = opts.payerNames || loadLedger().payerNames || {};
+  const canonical = (n) => canonicalName(n, aliases);
+
+  const owed = new Map(); // canonical lower -> { name, items, tokens }
   for (const b of bills) for (const p of b.people) {
     if (p.paid || !(p.amount > 0)) continue;
-    const k = String(p.name || '').trim().toLowerCase();
-    if (!owed.has(k)) owed.set(k, { name: p.name, items: [] });
-    owed.get(k).items.push({ title: b.title, id: b.id, idx: p.idx, amount: p.amount });
+    const canon = canonical(p.name);
+    const k = canon.toLowerCase();
+    if (!owed.has(k)) owed.set(k, { name: cap(canon), items: [], names: new Set([canon]) });
+    const o = owed.get(k);
+    o.names.add(String(p.name || '').trim());
+    o.items.push({ title: b.title, id: b.id, idx: p.idx, amount: p.amount, name: p.name });
   }
+  for (const [k, o] of owed) {
+    for (const [canon, list] of Object.entries(aliases)) {
+      if (canon.toLowerCase() === k || (list || []).some((a) => String(a).toLowerCase() === k)) { o.names.add(canon); for (const a of list || []) o.names.add(a); }
+    }
+    o.tokens = nameTokens([...o.names]);
+  }
+
   const out = [];
   for (const c of credits) {
     if (c.dir !== 'in' || dayStart(c.day) < dayStart(dayKey(nowMs)) - maxAgeDays * DAY_MS) continue;
-    const text = `${c.party || ''} ${c.desc || ''}`.toUpperCase();
+    const text = ` ${lettersOnly(`${c.party || ''} ${c.desc || ''}`)} `;
+    const learned = payerNames[cat.merchantKey(c.party || '') || ''];
     const matches = [];
-    for (const { name, items } of owed.values()) {
-      const nameHit = String(name || '').trim().length >= 3 && text.includes(String(name).trim().toUpperCase());
-      for (const it of items) if (it.amount === c.amount) matches.push({ name, bills: [it], total: it.amount, nameHit });
+    for (const [k, { name, items, tokens }] of owed) {
+      const nameHit = (learned && canonical(learned).toLowerCase() === k) || tokens.some((t) => text.includes(t));
+      if (!nameHit) continue;
+      for (const it of items) if (it.amount === c.amount) matches.push({ name, bills: [it], total: it.amount, nameHit: true });
       const total = items.reduce((s, it) => s + it.amount, 0);
-      if (items.length > 1 && total === c.amount) matches.push({ name, bills: items, total, nameHit });
+      if (items.length > 1 && total === c.amount) matches.push({ name, bills: items, total, nameHit: true });
     }
-    if (matches.length) out.push({ credit: c, matches: matches.sort((a, b) => Number(b.nameHit) - Number(a.nameHit)).slice(0, 5) });
+    if (matches.length) out.push({ credit: c, matches: matches.slice(0, 5) });
   }
   return out;
+}
+
+const lettersOnly = (s) => String(s || '').toUpperCase().replace(/[^A-Z]+/g, ' ').trim();
+const cap = (s) => { const t = String(s || '').trim(); return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; };
+/** Words of at least 3 letters from every name, uppercase. */
+function nameTokens(names) {
+  const set = new Set();
+  for (const n of names) for (const w of lettersOnly(n).split(' ')) if (w.length >= 3) set.add(w);
+  return [...set];
+}
+function readAliases() {
+  try { return require('../utils/invoice-db.cjs').readDB().nameAliases || {}; } catch { return {}; }
+}
+function canonicalName(n, aliases) {
+  const lower = String(n || '').trim().toLowerCase();
+  for (const [canon, list] of Object.entries(aliases || {})) {
+    if (lower === canon.toLowerCase() || (list || []).some((a) => String(a).toLowerCase() === lower)) return canon;
+  }
+  return String(n || '').trim();
+}
+
+/** The owner confirmed this bank name is that person (Lunasi button): remember it. */
+function rememberPayer(party, name) {
+  const key = cat.merchantKey(party || '');
+  if (!key || !name) return null;
+  return updateLedger((ledger) => {
+    ledger.payerNames = ledger.payerNames || {};
+    ledger.payerNames[key] = String(name).trim();
+    return key;
+  });
 }
 
 // Layer 3 (LLM) runs in the background after new rows; never blocks a sync.
@@ -1170,7 +1223,7 @@ module.exports = {
   recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner, estimateBalance, incomeCommand,
   ingestLiveStatement, recordLiveSyncStatus, liveView, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
   parseLiveStatement, liveDay, partyFrom, partyFromTrailer,
-  backfillCategories, scheduleAiCategories,
+  backfillCategories, scheduleAiCategories, rememberPayer, canonicalName,
   // exported for tests
   htmlToText, fields, parseAmount, parseWibDate, parseEmail, wibRange, txLine,
   _listIds: listIds, _fetchMessage: fetchMessage, _updateLedger: updateLedger,

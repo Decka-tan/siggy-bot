@@ -39,7 +39,7 @@ function saveSuggestion(finance, s, nowMs = Date.now()) {
     credit: { id: c.id || null, amount: c.amount, day: c.day, pending: !!c.pending, party: c.party || null, label: c.label || null, desc: c.desc || null },
     candidates: s.matches.slice(0, MAX_CANDIDATES).map((m) => ({
       name: m.name, nameHit: !!m.nameHit, total: m.total,
-      items: m.bills.map((b) => ({ invoiceId: b.id, idx: b.idx, amount: b.amount, title: b.title })),
+      items: m.bills.map((b) => ({ invoiceId: b.id, idx: b.idx, amount: b.amount, title: b.title, name: b.name || m.name })),
     })),
   };
   finance._updateLedger((ledger) => {
@@ -180,7 +180,8 @@ async function settle(interaction, deps, token, rec0, pick, settled) {
     const inv = deps.getInvoice(it.invoiceId);
     const p = inv?.participants?.[it.idx];
     if (!inv || String(inv.creator?.id) !== String(deps.ownerId)) { skipped.push(`${it.title}: invoice gak ketemu`); continue; }
-    if (!p || String(p.username).trim().toLowerCase() !== String(cand.name).trim().toLowerCase() || Number(p.amount) !== Number(it.amount)) {
+    // Compare with the participant's own name: the candidate may be the canonical name of an alias.
+    if (!p || String(p.username).trim().toLowerCase() !== String(it.name || cand.name).trim().toLowerCase() || Number(p.amount) !== Number(it.amount)) {
       skipped.push(`${it.title}: tagihannya udah berubah`); continue;
     }
     if (p.paid) { skipped.push(`${it.title}: udah lunas duluan`); continue; }
@@ -201,6 +202,10 @@ async function settle(interaction, deps, token, rec0, pick, settled) {
     }
   }
 
+  // Next time this bank name pays, it matches this person without the name trick.
+  if (settled.length && rec0.credit.party && finance.rememberPayer) {
+    try { finance.rememberPayer(rec0.credit.party, cand.name); } catch (e) { console.error('[BCA suggest] remember payer failed:', e.message); }
+  }
   const total = settled.reduce((s, it) => s + Number(it.amount || 0), 0);
   const resultText = settled.length
     ? `✅ ${cand.name}: ${settled.length} tagihan (${rp(total)}) ditandai lunas.${skipped.length ? `\n⚠️ Dilewat: ${skipped.join('; ')}` : ''}`
