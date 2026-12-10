@@ -238,6 +238,22 @@ test('amount alone is not enough; name, alias or learned bank name is', () => {
   assert.equal(run(credit('TRSF E-BANKING CR', 18000)).length, 0);
 });
 
+test('a transfer covering the oldest few bills (not all) is matched', () => {
+  const D = 86400e3;
+  const bills = [
+    { id: 'b9', at: NOW, title: 'Tea', people: [{ name: 'Hanan', amount: 5000, paid: false, idx: 8 }] },
+    { id: 'b7', at: NOW - 2 * D, title: 'Nasi', people: [{ name: 'Hanan', amount: 5000, paid: false, idx: 6 }] },
+    { id: 'b8', at: NOW - D, title: 'Geprek', people: [{ name: 'Hanan', amount: 5000, paid: false, idx: 8 }] },
+  ];
+  const run = (amount) => fin.suggestBillMatches([{ dir: 'in', amount, day: '2026-12-09', party: 'FAHIRA HANAN', desc: '' }],
+    bills, { nowMs: NOW, aliases: {}, payerNames: {} });
+  const two = run(10000);
+  assert.equal(two[0].matches.length, 1);
+  assert.deepEqual(two[0].matches[0].bills.map((b) => b.id), ['b7', 'b8']);
+  assert.equal(run(15000)[0].matches[0].bills.length, 3); // all of them, as before
+  assert.equal(run(7000).length, 0); // no exact sum
+});
+
 test('rememberPayer stores the bank name, not bank labels', () => {
   assert.equal(fin.rememberPayer('TRSF E-BANKING CR', 'Reza'), null);
   assert.equal(fin.rememberPayer('PT Aneka Jaya', 'Dian'), 'pt aneka jaya');

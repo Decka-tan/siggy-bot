@@ -834,7 +834,7 @@ function suggestBillMatches(credits, bills = siggyBills(), opts = {}) {
     if (!owed.has(k)) owed.set(k, { name: cap(canon), items: [], names: new Set([canon]) });
     const o = owed.get(k);
     o.names.add(String(p.name || '').trim());
-    o.items.push({ title: b.title, id: b.id, idx: p.idx, amount: p.amount, name: p.name });
+    o.items.push({ title: b.title, id: b.id, idx: p.idx, amount: p.amount, name: p.name, at: Number(b.at) || 0 });
   }
   for (const [k, o] of owed) {
     for (const [canon, list] of Object.entries(aliases)) {
@@ -855,6 +855,15 @@ function suggestBillMatches(credits, bills = siggyBills(), opts = {}) {
       for (const it of items) if (it.amount === c.amount) matches.push({ name, bills: [it], total: it.amount, nameHit: true });
       const total = items.reduce((s, it) => s + it.amount, 0);
       if (items.length > 1 && total === c.amount) matches.push({ name, bills: items, total, nameHit: true });
+      // Paying several (not all) bills at once: the oldest unpaid ones first, in order,
+      // whose sum is exactly the transfer (Hanan 10 Dec 2026: Rp10.000 = two Rp5.000 bills of three).
+      const oldest = [...items].sort((a, b) => a.at - b.at);
+      let run = 0;
+      for (let n = 1; n < oldest.length; n++) {
+        run += oldest[n - 1].amount;
+        if (run > c.amount) break;
+        if (n > 1 && run === c.amount) matches.push({ name, bills: oldest.slice(0, n), total: run, nameHit: true });
+      }
     }
     if (matches.length) out.push({ credit: c, matches: matches.slice(0, 5) });
   }
