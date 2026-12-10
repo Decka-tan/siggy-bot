@@ -406,10 +406,11 @@ async function handleDeleteInvoiceSelect(interaction) {
 /**
  * Send DM notification when marked as paid
  */
-async function sendPaidNotification(invoice, participant, guild) {
+async function sendPaidNotification(invoice, participant, guild, client = guild?.client) {
   if (participant.userId && !participant.userId.startsWith('unknown_')) {
     try {
-      const user = await guild.client.users.fetch(participant.userId);
+      // A confirm clicked inside a DM has no guild: the client must come from the interaction.
+      const user = await client.users.fetch(participant.userId);
       if (user && !user.bot) {
         const amount = isNaN(participant.amount) ? 0 : participant.amount;
         await user.send({
@@ -1099,7 +1100,7 @@ async function handleMarkPaidSelect(interaction, providedInvoiceId) {
     // One unreachable recipient must not hold up the rest.
     await Promise.allSettled(selectedUserIds.map(pId => {
       const p = updated.participants.find(part => part.userId === pId);
-      return p ? sendPaidNotification(updated, p, interaction.guild) : Promise.resolve();
+      return p ? sendPaidNotification(updated, p, interaction.guild, interaction.client) : Promise.resolve();
     }));
     return;
   } catch (error) {

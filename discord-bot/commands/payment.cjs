@@ -1330,7 +1330,7 @@ async function handlePaymentConfirm(interaction, action) {
 
     // Send paid notification to participant
     try {
-      await sendPaidNotification(updatedInvoice, participant, interaction.guild);
+      await sendPaidNotification(updatedInvoice, participant, interaction.guild, interaction.client);
     } catch (err) {
       console.log(`[Payment] Could not send paid notification:`, err.message);
     }

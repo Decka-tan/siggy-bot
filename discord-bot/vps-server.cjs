@@ -8,7 +8,7 @@
 // Load environment variables FIRST
 require('dotenv').config();
 
-const { Client, GatewayIntentBits, REST, Routes, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, StringSelectMenuBuilder, StringSelectMenuOptionBuilder } = require('discord.js');
+const { Client, GatewayIntentBits, REST, Routes, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, StringSelectMenuBuilder, StringSelectMenuOptionBuilder, Partials } = require('discord.js');
 const cron = require('node-cron');
 const { guardInteraction } = require('./lib/interaction-guard.cjs');
 const bcaFinance = require('./lib/bca-finance.cjs');
@@ -648,6 +648,9 @@ const client = new Client({
       ? []
       : [GatewayIntentBits.MessageContent, GatewayIntentBits.GuildMembers]),
   ],
+  // Without Channel partials discord.js drops a DM whose channel is not cached yet, i.e. every DM
+  // from someone Siggy has not messaged since the last restart (payment proofs vanished silently).
+  partials: [Partials.Channel],
 });
 
 // ============ ERROR HANDLING ============
