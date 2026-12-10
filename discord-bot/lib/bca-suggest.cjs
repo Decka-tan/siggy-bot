@@ -228,9 +228,13 @@ async function settleCore(deps, token, rec0, pick, settled, guildOf, prefix = ''
   });
 }
 
-/** One sure match only (whole-word or learned name, exact amount, not pending): settle it without a click. */
+/**
+ * One sure match only (whole-word or learned name, exact amount): settle it without a click.
+ * Pending (PEND) rows count: myBCA shows every same-day transfer as PEND until it is booked that
+ * night, and ingestLiveStatement does not report the booked copy as new, so it cannot settle twice.
+ */
 function canAutoSettle(s) {
-  return s.matches.length === 1 && s.matches[0].sure === true && !s.credit.pending;
+  return s.matches.length === 1 && s.matches[0].sure === true;
 }
 
 /**

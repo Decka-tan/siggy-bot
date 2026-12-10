@@ -158,11 +158,16 @@ test('auto: a single sure match is settled, redrawn, told and learned', async ()
   assert.equal(fin.loadLedger().payerNames['alice contoh'], 'Alice');
 });
 
-test('auto: two candidates, a weak name or a pending credit stay as buttons', async () => {
+test('auto: a same-day (PEND) transfer is settled too', async () => {
+  const { calls, deps } = world();
+  await sug.autoSettle(deps, AUTO({ credit: { ...AUTO().credit, pending: true } }), Date.now(), guildOf);
+  assert.deepEqual(calls.marked, [['inv1', 1]]);
+});
+
+test('auto: two candidates or a weak name stay as buttons', async () => {
   for (const s of [
     { ...AUTO(), matches: [...AUTO().matches, { name: 'Carol', nameHit: true, sure: true, total: 45000, bills: [{ id: 'inv2', idx: 0, amount: 20000, title: 'Bensin' }] }] },
     AUTO({ matches: [{ ...AUTO().matches[0], sure: false }] }),
-    AUTO({ credit: { ...AUTO().credit, pending: true } }),
   ]) {
     const { calls, deps } = world();
     const msg = await sug.autoSettle(deps, s, Date.now(), guildOf);
