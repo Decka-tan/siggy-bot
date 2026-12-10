@@ -1328,11 +1328,15 @@ async function handlePaymentConfirm(interaction, action) {
       components: []
     });
 
-    // Send paid notification to participant
-    try {
-      await sendPaidNotification(updatedInvoice, participant, interaction.guild, interaction.client);
-    } catch (err) {
-      console.log(`[Payment] Could not send paid notification:`, err.message);
+    // Someone paying for themselves gets only the payer note below (with the sticker);
+    // the participant notice is for a bill someone else paid on their behalf.
+    const payerIsParticipant = String(payerId) === String(participant.userId);
+    if (!payerIsParticipant) {
+      try {
+        await sendPaidNotification(updatedInvoice, participant, interaction.guild, interaction.client);
+      } catch (err) {
+        console.log(`[Payment] Could not send paid notification:`, err.message);
+      }
     }
 
     // Notify payer. A batch settles several invoices at once, so listing only
@@ -1357,14 +1361,7 @@ async function handlePaymentConfirm(interaction, action) {
           `Terima kasih sudah bayar! 🎉`;
       }
 
-      // Someone paying for themselves already got the sticker from
-      // sendPaidNotification above — only attach it when the payer is a
-      // different person (paying on behalf of the billed participant).
-      const payerIsParticipant = payerId === participant.userId;
-      await payer.send({
-        content: note,
-        files: payerIsParticipant ? [] : buildPaidStickerFiles(),
-      });
+      await payer.send({ content: note, files: buildPaidStickerFiles() });
     } catch (err) {
       console.log(`[Payment] Could not notify payer:`, err.message);
     }
