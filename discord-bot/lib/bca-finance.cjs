@@ -850,11 +850,17 @@ function suggestBillMatches(credits, bills = siggyBills(), opts = {}) {
     const learned = payerNames[cat.merchantKey(c.party || '') || ''];
     const matches = [];
     for (const [k, { name, items, tokens }] of owed) {
-      const nameHit = (learned && canonical(learned).toLowerCase() === k) || tokens.some((t) => text.includes(t));
-      if (!nameHit) continue;
-      for (const it of items) if (it.amount === c.amount) matches.push({ name, bills: [it], total: it.amount, nameHit: true });
+      // How sure the name is: 3 = bank name learned from Lunasi, 2 = whole word ("SHANDY" -> Shandy),
+      // 1 = inside a longer word ("AXELDIO" -> alias axel). Only the strongest kind survives below, so
+      // "SHANDY NUR RAMDHAN" no longer also suggests Shan's bills.
+      const strength = learned && canonical(learned).toLowerCase() === k ? 3
+        : tokens.some((t) => text.includes(` ${t} `)) ? 2
+          : tokens.some((t) => text.includes(t)) ? 1 : 0;
+      if (!strength) continue;
+      const push = (m) => matches.push({ ...m, name, nameHit: true, strength });
+      for (const it of items) if (it.amount === c.amount) push({ bills: [it], total: it.amount });
       const total = items.reduce((s, it) => s + it.amount, 0);
-      if (items.length > 1 && total === c.amount) matches.push({ name, bills: items, total, nameHit: true });
+      if (items.length > 1 && total === c.amount) push({ bills: items, total });
       // Paying several (not all) bills at once: the oldest unpaid ones first, in order,
       // whose sum is exactly the transfer (Hanan 10 Dec 2026: Rp10.000 = two Rp5.000 bills of three).
       const oldest = [...items].sort((a, b) => a.at - b.at);
@@ -862,10 +868,12 @@ function suggestBillMatches(credits, bills = siggyBills(), opts = {}) {
       for (let n = 1; n < oldest.length; n++) {
         run += oldest[n - 1].amount;
         if (run > c.amount) break;
-        if (n > 1 && run === c.amount) matches.push({ name, bills: oldest.slice(0, n), total: run, nameHit: true });
+        if (n > 1 && run === c.amount) push({ bills: oldest.slice(0, n), total: run });
       }
     }
-    if (matches.length) out.push({ credit: c, matches: matches.slice(0, 5) });
+    const best = Math.max(0, ...matches.map((m) => m.strength));
+    const kept = matches.filter((m) => m.strength === best).map(({ strength, ...m }) => m);
+    if (kept.length) out.push({ credit: c, matches: kept.slice(0, 5) });
   }
   return out;
 }

@@ -254,6 +254,18 @@ test('a transfer covering the oldest few bills (not all) is matched', () => {
   assert.equal(run(7000).length, 0); // no exact sum
 });
 
+test('a whole-word name beats a name hidden inside a longer word', () => {
+  const bills = [{ id: 's', at: NOW, title: 'Geprek', people: [
+    { name: 'Shan', amount: 17000, paid: false, idx: 0 }, { name: 'Shandy', amount: 17000, paid: false, idx: 1 },
+    { name: 'Accel', amount: 18000, paid: false, idx: 2 }] }];
+  const run = (party, amount) => fin.suggestBillMatches([{ dir: 'in', amount, day: '2026-12-09', party, desc: '' }],
+    bills, { nowMs: NOW, aliases: { accel: ['axel'] }, payerNames: {} });
+  assert.deepEqual(run('SHANDY NUR RAMDHAN', 17000)[0].matches.map((m) => m.name), ['Shandy']);
+  assert.deepEqual(run('SEBASTIAN SHAN REI', 17000)[0].matches.map((m) => m.name), ['Shan']);
+  assert.deepEqual(run('SILVESTER AXELDIO', 18000)[0].matches.map((m) => m.name), ['Accel']); // inside a word still counts
+  assert.equal('strength' in run('SHANDY NUR RAMDHAN', 17000)[0].matches[0], false);
+});
+
 test('rememberPayer stores the bank name, not bank labels', () => {
   assert.equal(fin.rememberPayer('TRSF E-BANKING CR', 'Reza'), null);
   assert.equal(fin.rememberPayer('PT Aneka Jaya', 'Dian'), 'pt aneka jaya');
