@@ -171,8 +171,15 @@ async function handleButton(interaction, deps = defaultDeps()) {
 }
 
 async function settle(interaction, deps, token, rec0, pick, settled) {
-  const { finance } = deps;
   await interaction.deferUpdate();
+  const guildOf = (id) => interaction.client?.guilds?.cache?.get(id);
+  const final = await settleCore(deps, token, rec0, pick, settled, guildOf);
+  return interaction.editReply(messageFor(token, final));
+}
+
+/** Mark one candidate's bills paid, redraw them, learn the payer. Returns the saved record. */
+async function settleCore(deps, token, rec0, pick, settled, guildOf, prefix = '', reopenIfNone = false) {
+  const { finance } = deps;
   const cand = rec0.candidates[pick];
   const skipped = [];
   const touched = new Map(); // invoiceId -> participant list
@@ -185,7 +192,7 @@ async function settle(interaction, deps, token, rec0, pick, settled) {
       skipped.push(`${it.title}: tagihannya udah berubah`); continue;
     }
     if (p.paid) { skipped.push(`${it.title}: udah lunas duluan`); continue; }
-    const r = deps.markPaidByIndex(it.invoiceId, it.idx);
+    const r = await deps.markPaidByIndex(it.invoiceId, it.idx);
     if (!r || r.success === false) { skipped.push(`${it.title}: gagal disimpen`); continue; }
     settled.push(it);
     if (!touched.has(it.invoiceId)) touched.set(it.invoiceId, []);
@@ -194,7 +201,7 @@ async function settle(interaction, deps, token, rec0, pick, settled) {
 
   for (const [invoiceId, idxs] of touched) {
     const inv = deps.getInvoice(invoiceId);
-    const guild = inv && interaction.client?.guilds?.cache?.get(inv.guildId);
+    const guild = inv && guildOf(inv.guildId);
     if (!guild) continue;
     try { await deps.refreshInvoice(invoiceId, guild); } catch (e) { console.error('[BCA suggest] redraw failed:', e.message); }
     for (const i of idxs) {
@@ -208,15 +215,51 @@ async function settle(interaction, deps, token, rec0, pick, settled) {
   }
   const total = settled.reduce((s, it) => s + Number(it.amount || 0), 0);
   const resultText = settled.length
-    ? `✅ ${cand.name}: ${settled.length} tagihan (${rp(total)}) ditandai lunas.${skipped.length ? `\n⚠️ Dilewat: ${skipped.join('; ')}` : ''}`
+    ? `${prefix}✅ ${cand.name}: ${settled.length} tagihan (${rp(total)}) ditandai lunas.${skipped.length ? `\n⚠️ Dilewat: ${skipped.join('; ')}` : ''}`
     : `⚠️ Gak ada yang dilunasin: ${skipped.join('; ')}`;
-  const final = finance._updateLedger((ledger) => {
+  return finance._updateLedger((ledger) => {
     const rec = ledger.suggestions[token];
+    // A click that settled nothing stays closed with the reason (the owner saw it); an automatic try
+    // that settled nothing goes back to buttons so the owner can still decide.
+    if (!settled.length && reopenIfNone) { rec.status = 'open'; rec.chosen = null; delete rec.auto; return JSON.parse(JSON.stringify(rec)); }
     rec.status = 'paid';
     rec.resultText = clip(resultText, 1000);
     return JSON.parse(JSON.stringify(rec));
   });
-  return interaction.editReply(messageFor(token, final));
 }
 
-module.exports = { saveSuggestion, suggestionMessage, buildEmbed, buildComponents, messageFor, handleButton, keterangan, PREFIX, MAX_CANDIDATES };
+/** One sure match only (whole-word or learned name, exact amount, not pending): settle it without a click. */
+function canAutoSettle(s) {
+  return s.matches.length === 1 && s.matches[0].sure === true && !s.credit.pending;
+}
+
+/**
+ * Payment-gateway path: save the suggestion, settle it right away, and return the DM telling the
+ * owner what was settled. Anything that is not a single sure match falls back to the Lunasi buttons.
+ */
+async function autoSettle(deps, s, nowMs, guildOf) {
+  const { finance } = deps;
+  const token = saveSuggestion(finance, s, nowMs);
+  if (!canAutoSettle(s)) return messageFor(token, finance.loadLedger().suggestions[token]);
+  const rec0 = finance._updateLedger((ledger) => {
+    const rec = ledger.suggestions[token];
+    rec.status = 'processing'; rec.chosen = 0; rec.resolvedAt = nowMs; rec.auto = true;
+    return JSON.parse(JSON.stringify(rec));
+  });
+  const settled = [];
+  try {
+    const final = await settleCore(deps, token, rec0, 0, settled, guildOf, '🤖 Otomatis: ', true);
+    return messageFor(token, final);
+  } catch (e) {
+    console.error('[BCA suggest] auto settle failed:', e.message);
+    const rec = finance._updateLedger((ledger) => {
+      const r = ledger.suggestions[token];
+      if (settled.length) { r.status = 'paid'; r.resultText = `⚠️ Sebagian dilunasin otomatis (${settled.length}), terus error. Cek invoice-nya.`; }
+      else { r.status = 'open'; r.chosen = null; }
+      return JSON.parse(JSON.stringify(r));
+    });
+    return messageFor(token, rec);
+  }
+}
+
+module.exports = { saveSuggestion, suggestionMessage, autoSettle, canAutoSettle, settleCore, defaultDeps, buildEmbed, buildComponents, messageFor, handleButton, keterangan, PREFIX, MAX_CANDIDATES };

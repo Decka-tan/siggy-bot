@@ -858,7 +858,8 @@ function suggestBillMatches(credits, bills = siggyBills(), opts = {}) {
     const best = Math.max(0, ...scored.map((x) => x.strength));
     const matches = [];
     for (const { o: { name, items } } of scored.filter((x) => x.strength === best)) {
-      const push = (m) => matches.push({ ...m, name, nameHit: true });
+      // sure = whole-word or learned name: strong enough to settle on its own when it is the only match
+      const push = (m) => matches.push({ ...m, name, nameHit: true, sure: best >= 2 });
       for (const it of items) if (it.amount === c.amount) push({ bills: [it], total: it.amount });
       const total = items.reduce((s, it) => s + it.amount, 0);
       if (items.length > 1 && total === c.amount) push({ bills: items, total });

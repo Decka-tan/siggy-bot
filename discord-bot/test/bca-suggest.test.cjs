@@ -138,3 +138,43 @@ test('a candidate under its canonical name still settles the alias bill', async 
   assert.deepEqual(calls.marked, [['inv3', 0]]);
   assert.equal(fin.loadLedger().payerNames['stefan contoh'], 'Stefan');
 });
+
+// Payment-gateway path: one sure match is settled without a click.
+const AUTO = (over = {}) => ({
+  credit: { dir: 'in', amount: 45000, day: '2026-12-09', party: 'ALICE CONTOH', label: 'TRSF E-BANKING CR', desc: '' },
+  matches: [{ name: 'Alice', nameHit: true, sure: true, total: 45000, bills: [{ id: 'inv1', idx: 1, amount: 45000, title: 'Makan', name: 'Alice' }] }],
+  ...over,
+});
+const guildOf = (id) => (id === 'g1' ? { id: 'g1' } : undefined);
+
+test('auto: a single sure match is settled, redrawn, told and learned', async () => {
+  const { calls, deps } = world();
+  const msg = await sug.autoSettle(deps, AUTO(), Date.now(), guildOf);
+  assert.deepEqual(calls.marked, [['inv1', 1]]);
+  assert.deepEqual(calls.redraw, ['inv1']);
+  assert.deepEqual(calls.notified, ['Alice']);
+  assert.match(msg.embeds[0].description, /Otomatis: ✅ Alice: 1 tagihan/);
+  assert.ok(msg.components[0].components.every((b) => b.disabled));
+  assert.equal(fin.loadLedger().payerNames['alice contoh'], 'Alice');
+});
+
+test('auto: two candidates, a weak name or a pending credit stay as buttons', async () => {
+  for (const s of [
+    { ...AUTO(), matches: [...AUTO().matches, { name: 'Carol', nameHit: true, sure: true, total: 45000, bills: [{ id: 'inv2', idx: 0, amount: 20000, title: 'Bensin' }] }] },
+    AUTO({ matches: [{ ...AUTO().matches[0], sure: false }] }),
+    AUTO({ credit: { ...AUTO().credit, pending: true } }),
+  ]) {
+    const { calls, deps } = world();
+    const msg = await sug.autoSettle(deps, s, Date.now(), guildOf);
+    assert.equal(calls.marked.length, 0);
+    assert.ok(msg.components[0].components.some((b) => !b.disabled));
+  }
+});
+
+test('auto: a bill that changed reopens the buttons instead of closing', async () => {
+  const { invoices, calls, deps } = world();
+  invoices.inv1.participants[1].amount = 50000;
+  const msg = await sug.autoSettle(deps, AUTO(), Date.now(), guildOf);
+  assert.equal(calls.marked.length, 0);
+  assert.ok(msg.components[0].components.some((b) => !b.disabled));
+});

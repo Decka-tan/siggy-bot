@@ -263,6 +263,8 @@ test('a whole-word name beats a name hidden inside a longer word', () => {
   assert.deepEqual(run('SHANDY NUR RAMDHAN', 17000)[0].matches.map((m) => m.name), ['Shandy']);
   assert.deepEqual(run('SEBASTIAN SHAN REI', 17000)[0].matches.map((m) => m.name), ['Shan']);
   assert.deepEqual(run('SILVESTER AXELDIO', 18000)[0].matches.map((m) => m.name), ['Accel']); // inside a word still counts
+  assert.equal(run('SILVESTER AXELDIO', 18000)[0].matches[0].sure, false); // never settled without a click
+  assert.equal(run('SHANDY NUR RAMDHAN', 17000)[0].matches[0].sure, true);
   assert.equal(run('SHANDY NUR RAMDHAN', 99000).length, 0);
   // Shandy's transfer must not land on Shan even when only Shan owes that amount
   const onlyShan = fin.suggestBillMatches([{ dir: 'in', amount: 5000, day: '2026-12-09', party: 'SHANDY NUR RAMDHAN', desc: '' }],

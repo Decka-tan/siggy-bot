@@ -2277,6 +2277,8 @@ const bcaSyncHandler = bcaSync.createHandler({
     const owner = await client.users.fetch(process.env.BCA_OWNER_ID);
     await owner.send(typeof msg === 'string' ? { content: msg, allowedMentions: { parse: [] } } : msg);
   },
+  // Lets a single sure match be settled without a click (lib/bca-suggest.cjs autoSettle).
+  guildOf: (guildId) => client.guilds.cache.get(guildId),
 });
 const loginLinkSentAt = new Map(); // discordId -> ms, rate limit for /api/send-login-link
 

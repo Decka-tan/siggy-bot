@@ -236,7 +236,12 @@ function createHandler(deps) {
         // One embed per match, with Lunasi/Abaikan buttons (lib/bca-suggest.cjs).
         const suggest = deps.suggest || require('./bca-suggest.cjs');
         for (const s of suggestions) {
-          await deps.notifyOwner(suggest.suggestionMessage(finance, s, now())).catch((e) => console.error('[BCA sync] suggestion DM failed:', e.message));
+          // A single sure match is settled right away (payment-gateway style) and the owner is told;
+          // anything else stays a suggestion with Lunasi/Abaikan buttons.
+          const msg = deps.guildOf
+            ? await suggest.autoSettle({ ...suggest.defaultDeps(), ...(deps.settleDeps || {}), finance }, s, now(), deps.guildOf)
+            : suggest.suggestionMessage(finance, s, now());
+          await deps.notifyOwner(msg).catch((e) => console.error('[BCA sync] suggestion DM failed:', e.message));
         }
         console.log(`[BCA sync] ${result.added.length} new of ${result.total} rows${result.invalid ? `, ${result.invalid} unreadable` : ''}`);
         return reply(200, { ok: true, added: result.added.length, total: result.total, invalid: result.invalid, has_balance: !!result.hasBalance, suggestions: suggestions.length });
