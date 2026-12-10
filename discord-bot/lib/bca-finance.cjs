@@ -848,16 +848,17 @@ function suggestBillMatches(credits, bills = siggyBills(), opts = {}) {
     if (c.dir !== 'in' || dayStart(c.day) < dayStart(dayKey(nowMs)) - maxAgeDays * DAY_MS) continue;
     const text = ` ${lettersOnly(`${c.party || ''} ${c.desc || ''}`)} `;
     const learned = payerNames[cat.merchantKey(c.party || '') || ''];
+    // How sure the name is: 3 = bank name learned from Lunasi, 2 = whole word ("SHANDY" -> Shandy),
+    // 1 = inside a longer word ("AXELDIO" -> alias axel). Only people at the strongest level found for
+    // this sender are considered, so "SHANDY NUR RAMDHAN" never suggests Shan's bills.
+    const strengthOf = (k, tokens) => (learned && canonical(learned).toLowerCase() === k ? 3
+      : tokens.some((t) => text.includes(` ${t} `)) ? 2
+        : tokens.some((t) => text.includes(t)) ? 1 : 0);
+    const scored = [...owed].map(([k, o]) => ({ o, strength: strengthOf(k, o.tokens) })).filter((x) => x.strength);
+    const best = Math.max(0, ...scored.map((x) => x.strength));
     const matches = [];
-    for (const [k, { name, items, tokens }] of owed) {
-      // How sure the name is: 3 = bank name learned from Lunasi, 2 = whole word ("SHANDY" -> Shandy),
-      // 1 = inside a longer word ("AXELDIO" -> alias axel). Only the strongest kind survives below, so
-      // "SHANDY NUR RAMDHAN" no longer also suggests Shan's bills.
-      const strength = learned && canonical(learned).toLowerCase() === k ? 3
-        : tokens.some((t) => text.includes(` ${t} `)) ? 2
-          : tokens.some((t) => text.includes(t)) ? 1 : 0;
-      if (!strength) continue;
-      const push = (m) => matches.push({ ...m, name, nameHit: true, strength });
+    for (const { o: { name, items } } of scored.filter((x) => x.strength === best)) {
+      const push = (m) => matches.push({ ...m, name, nameHit: true });
       for (const it of items) if (it.amount === c.amount) push({ bills: [it], total: it.amount });
       const total = items.reduce((s, it) => s + it.amount, 0);
       if (items.length > 1 && total === c.amount) push({ bills: items, total });
@@ -871,8 +872,7 @@ function suggestBillMatches(credits, bills = siggyBills(), opts = {}) {
         if (n > 1 && run === c.amount) push({ bills: oldest.slice(0, n), total: run });
       }
     }
-    const best = Math.max(0, ...matches.map((m) => m.strength));
-    const kept = matches.filter((m) => m.strength === best).map(({ strength, ...m }) => m);
+    const kept = matches;
     if (kept.length) out.push({ credit: c, matches: kept.slice(0, 5) });
   }
   return out;
