@@ -1979,6 +1979,7 @@ const SPECIAL_REPLIES = (THANKS_WORDS.special || []).map((s) => ({
   words: [...(s.prefix || []), ...(s.exact || []), ...(s.anywhere || [])].map((w) => w.toLowerCase()),
   pattern: wordsPattern(s),
   reply: s.reply,
+  replies: s.replies || null, // several texts: one is picked at random each time
   folder: s.gifs || null,
   gifs: s.gifs ? gifsIn(s.gifs) : [],
 }));
@@ -2030,7 +2031,7 @@ async function handleKoleksi(interaction) {
   });
 }
 
-async function replyKekKeong(channelOrId, messageId, { reply, gifs, folder } = KEK_KEONG, user = {}) {
+async function replyKekKeong(channelOrId, messageId, { reply, replies, gifs, folder } = KEK_KEONG, user = {}) {
   if (thanksReplied.has(messageId)) return;
   thanksReplied.add(messageId);
   if (thanksReplied.size > 500) thanksReplied.delete(thanksReplied.values().next().value);
@@ -2068,7 +2069,7 @@ async function replyKekKeong(channelOrId, messageId, { reply, gifs, folder } = K
       content = `✨ GIF baru masuk koleksi: **${reply}** ${card.count}/${card.total}`;
     }
     await channel.send({
-      ...(gif ? { files: [{ attachment: gif, name: gifName }], ...(content ? { content } : {}) } : { content: reply }),
+      ...(gif ? { files: [{ attachment: gif, name: gifName }], ...(content ? { content } : {}) } : { content: replies ? replies[Math.floor(Math.random() * replies.length)] : reply }),
       reply: { messageReference: messageId, failIfNotExists: false },
       allowedMentions: card?.kind === 'won' ? { users: [user.id], repliedUser: true } : { repliedUser: false },
     });
