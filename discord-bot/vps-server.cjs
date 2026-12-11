@@ -2049,7 +2049,8 @@ async function replyKekKeong(channelOrId, messageId, { reply, gifs, folder } = K
     const gifName = gif ? require('path').basename(gif) : null;
     // Every GIF shown in #siggy-spam goes into the person's collection
     // (utils/gif-collection.cjs has the rules); elsewhere the GIF is just a reply.
-    const card = gif && folder && channel.id === CARD_DROP_CHANNEL
+    // Only the /koleksi categories drop cards: a small folder (scrutinize) must never win the lunch.
+    const card = gif && folder && COLLECTION_CATS.includes(folder) && channel.id === CARD_DROP_CHANNEL
       ? gifCollection.maybeDropCard({ userId: user.id, username: user.username, category: folder, gifName, total: gifs.length })
       : null;
     let content;
