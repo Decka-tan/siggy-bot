@@ -1560,6 +1560,29 @@ for (const post of DAILY_POSTS.posts) {
 }
 console.log(`[Cron] Scheduled ${DAILY_POSTS.posts.length} daily image posts (Asia/Jakarta)`);
 
+// ============ JUMATAN REMINDER (Fridays 11:55 WIB) ============
+// A different GIF every Friday: assets/jumatan/ in name order, one step per week, counted
+// from Friday 11 Dec 2026 (01-keris was posted by hand that day). Daffa's request, 11 Dec 2026.
+const JUMATAN_DIR = path.join(__dirname, 'assets', 'jumatan');
+const JUMATAN_EPOCH = Date.UTC(2026, 11, 11);
+function jumatanGifFor(nowMs = Date.now()) {
+  const files = fs.readdirSync(JUMATAN_DIR).filter((f) => f.endsWith('.gif')).sort();
+  if (!files.length) return null;
+  const weeks = Math.round((nowMs - JUMATAN_EPOCH) / (7 * 86400 * 1000));
+  return path.join(JUMATAN_DIR, files[((weeks % files.length) + files.length) % files.length]);
+}
+cron.schedule('55 11 * * 5', async () => {
+  try {
+    const gif = jumatanGifFor();
+    if (!gif) return console.error('[Jumatan] no GIFs in assets/jumatan');
+    const channel = await client.channels.fetch(DAILY_POSTS.channelId);
+    await channel.send({ content: '@everyone', files: [gif], allowedMentions: { parse: ['everyone'] } });
+    console.log(`[Jumatan] sent ${path.basename(gif)}`);
+  } catch (err) {
+    console.error('[Jumatan] send error:', err.message);
+  }
+}, { timezone: 'Asia/Jakarta' });
+
 // ============ /mood (post mood with image) ============
 // Each mood maps to an image in discord-bot/assets/moods/.
 const MOOD_FILES = {
