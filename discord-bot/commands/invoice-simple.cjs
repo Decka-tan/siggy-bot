@@ -28,6 +28,18 @@ const PAID_STICKER_NAME = 'payment-confirmed.png';
  * Build the paid sticker attachment. Returns [] when the file is missing so a
  * bad deploy degrades to a text-only DM instead of killing the notification.
  */
+// Server sticker "siggy utang lunas" (Bang The Cry!). Bots may send it in DMs too.
+const PAID_DISCORD_STICKER_ID = process.env.PAID_DISCORD_STICKER_ID || '1580801125693788320';
+
+/** Send a paid notice with the Discord sticker; fall back to the image if Discord refuses it. */
+async function sendWithPaidSticker(target, content) {
+  if (PAID_DISCORD_STICKER_ID) {
+    try { return await target.send({ content, stickers: [PAID_DISCORD_STICKER_ID] }); }
+    catch (err) { console.log('[Invoice] Paid sticker refused, sending the image:', err.message); }
+  }
+  return target.send({ content, files: buildPaidStickerFiles() });
+}
+
 function buildPaidStickerFiles() {
   try {
     if (!fs.existsSync(PAID_STICKER_PATH)) {
@@ -413,14 +425,11 @@ async function sendPaidNotification(invoice, participant, guild, client = guild?
       const user = await client.users.fetch(participant.userId);
       if (user && !user.bot) {
         const amount = isNaN(participant.amount) ? 0 : participant.amount;
-        await user.send({
-          content: `✅ **Pembayaran Dikonfirmasi!**\n\n` +
+        await sendWithPaidSticker(user, `✅ **Pembayaran Dikonfirmasi!**\n\n` +
             `Invoice: **${invoice.title || 'Untitled'}**\n` +
             `💰 Jumlah: Rp ${amount.toLocaleString('id-ID')}\n` +
             `📅 Tanggal: ${invoice.date}\n\n` +
-            `_Terima kasih sudah melunasi!_`,
-          files: buildPaidStickerFiles(),
-        });
+            `_Terima kasih sudah melunasi!_`);
       }
     } catch (err) {
       console.log(`[Invoice] Could not send paid DM to ${participant.username}:`, err.message);
@@ -1977,6 +1986,7 @@ module.exports = {
   sendInvoiceNotifications,
   sendPaidNotification,
   buildPaidStickerFiles,
+  sendWithPaidSticker,
   safeInvoiceTitle,
   truncateSelectText,
   // Also export empty handlers for backward compatibility

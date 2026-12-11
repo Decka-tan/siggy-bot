@@ -1277,7 +1277,7 @@ async function handlePaymentConfirm(interaction, action) {
     // Free the token (one-shot).
     if (parts.length === 2) confirmStore.delete(parts[1]);
 
-    const { renderInvoiceEmbed, buildInvoiceComponents, sendPaidNotification, buildPaidStickerFiles } = require('./invoice-simple.cjs');
+    const { renderInvoiceEmbed, buildInvoiceComponents, sendPaidNotification, sendWithPaidSticker } = require('./invoice-simple.cjs');
     const { updateInvoiceMessage } = require('../utils/invoice-db.cjs');
 
     // Every invoice touched by this claim needs its channel message redrawn,
@@ -1361,7 +1361,7 @@ async function handlePaymentConfirm(interaction, action) {
           `Terima kasih sudah bayar! 🎉`;
       }
 
-      await payer.send({ content: note, files: buildPaidStickerFiles() });
+      await sendWithPaidSticker(payer, note);
     } catch (err) {
       console.log(`[Payment] Could not notify payer:`, err.message);
     }
