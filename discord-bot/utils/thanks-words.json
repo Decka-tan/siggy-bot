@@ -304,6 +304,19 @@
         "-1 laut 🌊",
         "+1 Anak Afrika Dehidrasi 🏜️"
       ]
+    },
+    {
+      "prefix": [
+        "babu"
+      ],
+      "anywhere": [
+        "𝓑𝒶𝒷𝓊",
+        "ℬ𝒶𝒷𝓊",
+        "𝒷𝒶𝒷𝓊",
+        "𝓫𝓪𝓫𝓾"
+      ],
+      "reply": "kek babu 🧹",
+      "gifs": "babu"
     }
   ]
 }
