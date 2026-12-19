@@ -23,6 +23,8 @@ const config: Config = {
     },
   },
   plugins: [],
+  // Taps on iPhone should not leave hover colours stuck on.
+  future: { hoverOnlyWhenSupported: true },
 };
 
 export default config;

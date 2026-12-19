@@ -32,10 +32,10 @@ function groupSum<T>(rows: T[], key: (r: T) => string, val: (r: T) => number) {
 }
 
 // Pastel set from the references: lime, mint, lavender, sky, pink, peach...
-const CAT_COLORS = ['#FFD60A', '#7DF9C6', '#FFD23F', '#7CC8FF', '#FF9ECF', '#FFB86B', '#5EEAD4', '#F87171', '#A3E635', '#E879F9'];
+const CAT_COLORS = ['#C7B58A', '#7DF9C6', '#9FD8C0', '#7CC8FF', '#FF9ECF', '#FFB86B', '#5EEAD4', '#F87171', '#A3E635', '#E879F9'];
 // Standard categories keep one colour each (same list as lib/bca-categorize.cjs).
 const STANDARD = ['Makan', 'Jajan & Kopi', 'Transport', 'Belanja', 'Tagihan & Pulsa', 'Langganan & Digital', 'Lifestyle', 'Transfer'];
-const STD_COLORS: Record<string, string> = { Makan: '#FFB86B', 'Jajan & Kopi': '#FFD60A', Transport: '#7CC8FF', Belanja: '#FF9ECF', 'Tagihan & Pulsa': '#FFD23F', 'Langganan & Digital': '#5EEAD4', Lifestyle: '#F0ABFC', Transfer: '#A1A1AA' };
+const STD_COLORS: Record<string, string> = { Makan: '#FFB86B', 'Jajan & Kopi': '#E8C77A', Transport: '#7CC8FF', Belanja: '#FF9ECF', 'Tagihan & Pulsa': '#D6C7A1', 'Langganan & Digital': '#5EEAD4', Lifestyle: '#F0ABFC', Transfer: '#B8B19D' };
 const payeeKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const UNCAT = 'belum dikategoriin';
 // BCA trailer without the amount and name the row already shows:
@@ -46,23 +46,24 @@ const HIDE_KEY = 'siggy-keuangan-hide-balance';
 // Siggy yellow: black + BTC-jersey yellow. Layout after Purrweb's "Finance Manager" shot (Dribbble 21892643).
 const FIN_CSS = `
 html, body { background-color: #0B0A07 !important; }
-.fin-root { min-height: 100dvh; color: #FBF8EE; background: #0B0A07;
+.fin-root { min-height: 100dvh; color: #FBF8EE; background: #0B0A07; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
   padding: calc(env(safe-area-inset-top) + 12px) max(16px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 32px) max(16px, env(safe-area-inset-left));
   -webkit-tap-highlight-color: transparent; overflow-x: hidden; letter-spacing: -0.01em; }
+.fin-root::before { content: ''; position: fixed; inset: 0 0 auto 0; height: env(safe-area-inset-top); background: #0B0A07; z-index: 40; pointer-events: none; }
 .fin-root h2 { letter-spacing: -0.02em; }
 .fin-card { background: rgba(255,232,160,0.045); border: 1px solid rgba(255,220,120,0.10); border-radius: 24px; }
-.fin-tile { background: rgba(255,232,160,0.06); border: 1px solid rgba(255,220,120,0.08); border-radius: 18px; }
+.fin-tile { background: rgba(255,232,160,0.06); border: 1px solid rgba(255,220,120,0.08); border-radius: 16px; }
 .fin-aurora { position: relative; overflow: hidden; border-radius: 24px; color: #141000; background: #FFD60A; }
 /* Siggy fills the card as a background; one flat translucent yellow layer sits over her so the text stays readable. */
-.fin-siggy-bg { position: absolute; top: 0; left: 30%; height: 100%; width: auto; max-width: none; pointer-events: none; user-select: none; }
+.fin-siggy-bg { position: absolute; top: 0; left: 42%; height: 100%; width: auto; max-width: none; pointer-events: none; user-select: none; }
 .fin-siggy-veil { position: absolute; inset: 0; background: rgba(255,214,10,.62); pointer-events: none; }
 .fin-side { border-radius: 24px; background: rgba(255,232,160,0.06); border: 1px solid rgba(255,220,120,0.12); }
 .fin-side span.v { writing-mode: vertical-rl; transform: rotate(180deg); }
 .fin-num { font-variant-numeric: tabular-nums; letter-spacing: -0.03em; }
-.fin-press { transition: transform .1s ease-out, background-color .15s ease, opacity .15s ease; touch-action: manipulation; }
+.fin-press { transition: transform 160ms cubic-bezier(.23,1,.32,1), background-color 150ms ease, opacity 150ms ease; touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .fin-press:active { transform: scale(0.97); }
-.fin-rise { animation: finRise .45s cubic-bezier(.2,.8,.2,1) both; }
-@keyframes finRise { from { opacity: 0; transform: translateY(8px) } to { opacity: 1; transform: none } }
+.fin-rise { animation: finRise .3s cubic-bezier(.23,1,.32,1) both; }
+@keyframes finRise { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
 .fin-sheet { animation: finSheet .28s cubic-bezier(.2,.8,.2,1) both; }
 @keyframes finSheet { from { transform: translateY(24px); opacity: 0 } to { transform: none; opacity: 1 } }
 .fin-scroll::-webkit-scrollbar { width: 6px } .fin-scroll::-webkit-scrollbar-thumb { background: rgba(255,230,150,.2); border-radius: 9px }
@@ -217,7 +218,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
       const src: StRow[] = mode === 'masuk' ? stIn : stOut;
       out = src
         .filter(r => mode !== 'masuk' || !catFilter || r.party === catFilter)
-        .map((r, i) => ({ key: `${r.at}-${i}`, at: r.at, title: r.party, sub: shortDesc(r.desc), amount: r.amount, dir: r.dir, color: r.dir === 'in' ? '#7DF9C6' : '#FFD23F' }));
+        .map((r, i) => ({ key: `${r.at}-${i}`, at: r.at, title: r.party, sub: shortDesc(r.desc), amount: r.amount, dir: r.dir, color: r.dir === 'in' ? '#7DF9C6' : '#E8C77A' }));
     }
     return out.filter(r => !needle || `${r.title} ${r.sub}`.toLowerCase().includes(needle)).sort((a, b) => b.at - a.at);
     // catColor is derived from constants only
@@ -275,10 +276,10 @@ export default function FinanceView({ data }: { data: FinanceData }) {
       <style dangerouslySetInnerHTML={{ __html: FIN_CSS }} />
       <div className="mx-auto w-full max-w-[1120px]">
         {/* Top bar */}
-        <header className="fin-rise flex items-center justify-between gap-3">
+        <header className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/siggy-girl-happy.png" alt="" className="h-9 w-9 shrink-0 rounded-full bg-[#FFD60A] object-cover" />
+            <img src="/siggy-girl-happy.png" alt="" style={{ WebkitTouchCallout: 'none' }} className="h-9 w-9 shrink-0 rounded-full bg-[#FFD60A] object-cover" />
             <div className="min-w-0 leading-tight">
               <p className="whitespace-nowrap text-[16px] font-bold tracking-tight">Siggy <span className="text-[#FFD60A]">Finance</span></p>
             </div>
@@ -291,15 +292,15 @@ export default function FinanceView({ data }: { data: FinanceData }) {
           <div className="min-w-0 space-y-5">
             <HeroCard data={data} />
 
-            <section className="fin-card fin-rise p-4 sm:p-5" aria-label="Ringkasan bulan">
+            <section className="fin-card p-4 sm:p-5" aria-label="Ringkasan bulan">
               <Segmented<Mode> value={mode} onChange={pickMode} options={[['keluar', 'Keluar'], ['masuk', 'Masuk']]} />
               <div className="mt-5 flex items-end justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs text-[#B8B19D]">{mode === 'keluar' ? 'Keluar' : 'Masuk'} {monthLabel(month, true)}</p>
-                  <p className={`fin-num mt-1 text-[34px] font-semibold leading-none sm:text-[40px] ${mode === 'masuk' ? 'text-[#7DF9C6]' : ''}`}>{total ? rp(total) : '—'}</p>
+                  <p className={`fin-num mt-1 text-[34px] font-semibold leading-none sm:text-[40px]`}>{total ? rp(total) : '-'}</p>
                   {delta != null && (
                     <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] font-semibold">
-                      <span className={(mode === 'keluar' ? delta > 0 : delta < 0) ? 'text-[#FFB86B]' : 'text-[#7DF9C6]'}>{delta > 0 ? '▲' : '▼'} {Math.abs(Math.round(delta * 100))}%</span>
+                      <span className={(mode === 'keluar' ? delta > 0 : delta < 0) ? 'text-[#FFB86B]' : 'text-[#7DF9C6]'}><Arrow up={delta > 0} /> {Math.abs(Math.round(delta * 100))}%</span>
                       <span className="font-normal text-[#B8B19D]">vs {monthLabel(prevKey)} ({rpShort(prevTotal)})</span>
                     </p>
                   )}
@@ -321,12 +322,12 @@ export default function FinanceView({ data }: { data: FinanceData }) {
             </section>
 
             {mode === 'keluar' && trend.today > 0 && (
-              <section className="fin-card fin-rise p-4 sm:p-5" aria-label="Tren harian">
+              <section className="fin-card p-4 sm:p-5" aria-label="Tren harian">
                 <div className="flex items-baseline justify-between gap-3">
                   <h2 className="text-[15px] font-semibold">Tren harian</h2>
                   <p className="flex items-center gap-3 text-[11px] text-[#B8B19D]">
-                    <span className="flex items-center gap-1.5"><i className="inline-block h-[3px] w-3 rounded-full bg-[#FFD23F]" />{monthLabel(month)}</span>
-                    <span className="flex items-center gap-1.5"><i className="inline-block h-[3px] w-3 rounded-full bg-zinc-600" />{monthLabel(prevKey)}</span>
+                    <span className="flex items-center gap-1.5"><i className="inline-block h-[3px] w-3 rounded-full bg-[#FFD60A]" />{monthLabel(month)}</span>
+                    <span className="flex items-center gap-1.5"><i className="inline-block h-[3px] w-3 rounded-full bg-[#6B6450]" />{monthLabel(prevKey)}</span>
                   </p>
                 </div>
                 <TrendChart cur={trend.cur} prev={trend.prev} today={trend.today} />
@@ -342,7 +343,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
             )}
 
             {mode === 'keluar' && (
-              <section className="fin-card fin-rise p-4 sm:p-5" aria-label="Budget">
+              <section className="fin-card p-4 sm:p-5" aria-label="Budget">
                 <div className="flex items-baseline justify-between gap-3">
                   <h2 className="text-[15px] font-semibold">Budget bulanan</h2>
                   {budgetTotal > 0 && <p className="fin-num text-xs text-[#B8B19D]"><span className={budgetUsed > budgetTotal ? 'text-[#FF8A8A]' : 'text-white'}>{rp(budgetUsed)}</span> / {rp(budgetTotal)}</p>}
@@ -362,7 +363,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
             )}
 
             {/* Categories (keluar) or senders (masuk) */}
-            <section className="fin-card fin-rise p-4 sm:p-5">
+            <section className="fin-card p-4 sm:p-5">
               <div className="flex items-baseline justify-between gap-3">
                 <h2 className="text-[15px] font-semibold">{mode === 'keluar' ? 'Per kategori' : 'Masuk dari'}</h2>
                 <p className="text-[11px] text-[#8A836F]">{mode === 'keluar' ? 'Transaksi myBCA · ketuk buat nyaring' : stLive ? 'Mutasi myBCA live' : st ? 'E-statement' : 'Tagihan Siggy'}</p>
@@ -388,7 +389,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
             </section>
 
             {monthBills.length > 0 && (
-              <section className="fin-card fin-rise p-4 sm:p-5">
+              <section className="fin-card p-4 sm:p-5">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                   <h2 className="text-[15px] font-semibold">Tagihan Siggy</h2>
                   <p className="fin-num text-xs text-[#B8B19D]">
@@ -426,7 +427,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
           </div>
 
           {/* RIGHT: transactions */}
-          <section ref={listRef} id="daftar" className="fin-card fin-rise min-w-0 scroll-mt-4 p-4 sm:p-5 lg:sticky lg:top-6 lg:flex lg:max-h-[calc(100dvh-3rem)] lg:flex-col">
+          <section ref={listRef} id="daftar" className="fin-card min-w-0 scroll-mt-[calc(env(safe-area-inset-top)+12px)] p-4 sm:p-5 lg:sticky lg:top-6 lg:flex lg:max-h-[calc(100dvh-3rem)] lg:flex-col">
             <div className="flex items-center justify-between gap-3">
               <h2 className="flex items-center gap-2 text-[15px] font-semibold">Transaksi<span className="grid h-5 min-w-5 place-items-center rounded-full bg-[#FFD60A] px-1.5 text-[11px] font-bold text-[#17150D]">{rows.length}</span></h2>
               {mode === 'keluar' ? (
@@ -434,11 +435,11 @@ export default function FinanceView({ data }: { data: FinanceData }) {
               ) : <span className="text-xs text-[#8A836F]">{stIn.length} masuk</span>}
             </div>
             <div className="mt-3 flex items-center gap-2">
-              <input value={q} onChange={e => setQ(e.target.value)} placeholder="Cari nama, kategori, keterangan" type="search" aria-label="Cari transaksi"
-                className="min-h-[44px] w-full min-w-0 rounded-2xl border border-white/[0.06] bg-white/[0.07] px-4 text-[15px] outline-none placeholder:text-[#8A836F] focus:border-[#FFD23F]/60" />
+              <input value={q} onChange={e => setQ(e.target.value)} placeholder="Cari nama, kategori, keterangan" type="search" aria-label="Cari transaksi" enterKeyHint="search" autoCorrect="off" autoCapitalize="none"
+                className="min-h-[44px] w-full min-w-0 appearance-none rounded-[16px] border border-white/[0.06] bg-white/[0.07] px-4 text-base outline-none placeholder:text-[#8A836F] focus:border-[#FFD60A]/60 [&::-webkit-search-cancel-button]:hidden" />
               {catFilter && (
-                <button onClick={() => setCatFilter(null)} className="fin-press min-h-[44px] max-w-[45%] shrink-0 truncate rounded-2xl bg-[#FFD60A] px-3 text-xs font-semibold text-black">
-                  {catFilter} ✕
+                <button onClick={() => setCatFilter(null)} className="fin-press min-h-[44px] max-w-[45%] shrink-0 truncate rounded-[16px] bg-[#FFD60A] px-3 text-xs font-semibold text-[#141000]">
+                  <span className="inline-flex items-center gap-1">{catFilter} <XIcon /></span>
                 </button>
               )}
             </div>
@@ -453,7 +454,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                 </Empty>
               ) : days.map(([day, list]) => (
                 <div key={day}>
-                  <div className="sticky top-0 z-10 -mx-1 flex items-baseline justify-between bg-[#15130C]/90 px-1 pb-1.5 pt-3 backdrop-blur">
+                  <div className="sticky top-[env(safe-area-inset-top)] z-10 -mx-1 flex items-baseline justify-between bg-[#0B0A07]/92 px-1 pb-1.5 pt-3 backdrop-blur [-webkit-backdrop-filter:blur(12px)] lg:top-0">
                     <p className="text-xs font-semibold text-[#B8B19D]">{weekdayLabel(list[0].at)}</p>
                     <p className="fin-num text-xs text-[#8A836F]">{mode === 'masuk' ? '+' : '−'}{rp(sum(list, r => r.amount))}</p>
                   </div>
@@ -483,10 +484,10 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                         <li key={r.key}>
                           {r.tx ? (
                             <button onClick={() => setEditing(r.tx!)} aria-label={`Ubah kategori ${r.title}`}
-                              className="fin-press mb-2 flex min-h-[64px] w-full items-center gap-3 rounded-[20px] bg-white/[0.07] px-3 py-2.5 hover:bg-white/[0.11]">
+                              className="fin-press mb-2 flex min-h-[64px] w-full items-center gap-3 rounded-[16px] bg-white/[0.07] px-3 py-2.5 hover:bg-white/[0.11]">
                               {content}
                             </button>
-                          ) : <div className="mb-2 flex min-h-[64px] items-center gap-3 rounded-[20px] bg-white/[0.07] px-3 py-2.5">{content}</div>}
+                          ) : <div className="mb-2 flex min-h-[64px] items-center gap-3 rounded-[16px] bg-white/[0.07] px-3 py-2.5">{content}</div>}
                         </li>
                       );
                     })}
@@ -498,7 +499,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
         </div>
 
         <p className="mt-10 text-center text-[11px] leading-relaxed text-[#8A836F]">
-          myBCA dari email BCA, sinkron tiap 2 menit (terakhir {data.lastSyncMs ? `${dayLabel(data.lastSyncMs)} ${timeLabel(data.lastSyncMs)} WIB` : '—'}).
+          myBCA dari email BCA, sinkron tiap 2 menit (terakhir {data.lastSyncMs ? `${dayLabel(data.lastSyncMs)} ${timeLabel(data.lastSyncMs)} WIB` : '-'}).
           <br />Masuk & mutasi lengkap dari Sync BCA, atau e-statement (dicocokin ke ringkasan BCA) kalau udah ada.
         </p>
       </div>
@@ -576,18 +577,18 @@ function HeroCard({ data }: { data: FinanceData }) {
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/keuangan/siggy-btc-half.webp" alt="" width={600} height={491} className="fin-siggy-bg" />
         <span className="fin-siggy-veil" aria-hidden />
-        <div className="relative p-5 sm:p-6">
+        <div className="relative flex min-h-[272px] flex-col p-5 sm:p-6">
         <div className="flex items-center gap-2">
           <span className="text-[15px] font-bold tracking-tight">BCA</span>
           <span className="rounded-full bg-[#141000]/10 px-2.5 py-1 text-[11px] font-semibold">{est ? (live ? 'Asli myBCA' : 'Perkiraan') : 'Belum ada data'}</span>
         </div>
-        <div className="mt-[104px]">
-        <p className="text-[13px] font-medium text-[#141000]/65">{live ? 'Saldo sekarang' : 'Saldo sekarang, perkiraan paling nggak'}</p>
-        <p className="fin-num mt-1 min-h-[44px] text-[38px] font-semibold leading-[1.1] sm:text-[44px]" aria-live="polite">
+        <div className="mt-auto pt-16">
+        <p className="text-[13px] font-medium text-[#141000]/80">{live ? 'Saldo sekarang' : 'Saldo sekarang, perkiraan paling nggak'}</p>
+        <p className="fin-num mt-1 min-h-[44px] whitespace-nowrap text-[clamp(28px,9.5vw,38px)] font-semibold leading-[1.1] sm:text-[44px]" aria-live="polite">
           {est ? (masked ? 'Rp ••••••' : rp(est.estimate)) : '-'}
         </p>
         <div className="mt-4 flex items-end justify-between gap-3">
-          <div className="min-w-0 text-[11px] leading-snug text-[#141000]/70">
+          <div className="min-w-0 text-xs font-medium leading-snug text-[#141000]/85">
             <p className={last?.status && last.status !== 'ok' ? 'font-semibold text-[#8A1C00]' : ''}>Sync {lastTxt}</p>
             <p>
               {state === 'sent' ? 'Diminta, halaman ke-refresh sendiri'
@@ -596,7 +597,7 @@ function HeroCard({ data }: { data: FinanceData }) {
             </p>
           </div>
           <button onClick={toggle} aria-label={masked ? 'Tampilkan saldo' : 'Sembunyikan saldo'} aria-pressed={masked}
-            className="fin-press grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#141000]/10 hover:bg-[#141000]/15">
+            className="fin-press grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#141000]/10 hover:bg-[#141000]/15">
             <EyeIcon off={masked} />
           </button>
         </div>
@@ -604,7 +605,7 @@ function HeroCard({ data }: { data: FinanceData }) {
         </div>
       </section>
       <button onClick={sync} disabled={state === 'busy' || state === 'sent'} aria-label="Sync BCA"
-        className="fin-side fin-press flex w-[52px] shrink-0 flex-col items-center justify-center gap-3 py-4 text-sm font-semibold text-white disabled:opacity-60">
+        className="fin-side fin-press flex w-[52px] shrink-0 flex-col items-center justify-center gap-3 py-4 text-sm font-semibold text-white disabled:border-[#FFD60A]/40">
         <span className="v whitespace-nowrap">{state === 'busy' ? 'Minta…' : state === 'sent' ? 'Diminta' : 'Sync BCA'}</span>
         <span className="grid h-7 w-7 place-items-center rounded-full border-2 border-[#FFD60A] text-[#FFD60A]"><SyncIcon spin={state === 'busy' || state === 'sent'} /></span>
       </button>
@@ -613,7 +614,7 @@ function HeroCard({ data }: { data: FinanceData }) {
       {est && (
         <div className="mt-2 px-1">
           <button onClick={() => setShowCalc(v => !v)} className="fin-press min-h-[44px] text-xs font-semibold text-[#B8B19D] hover:text-[#EEE9DA]" aria-expanded={showCalc}>
-            {showCalc ? 'Tutup hitungan' : 'Hitungannya'} {showCalc ? '▴' : '▾'}
+            <span className="inline-flex items-center gap-1">{showCalc ? 'Tutup hitungan' : 'Hitungannya'} <Chevron dir={showCalc ? 'up' : 'down'} size={12} /></span>
           </button>
           {showCalc && (
             <dl className="fin-card mt-1 space-y-2 p-4 text-sm">
@@ -628,7 +629,7 @@ function HeroCard({ data }: { data: FinanceData }) {
                   {est.incomes.map(x => x.total > 0 ? (
                     <EstRow key={x.payer} label={`Gaji ${x.months.map(k => monthLabel(k, true)).join(', ')} dari ${x.payer} (dianggap udah masuk)`} value={`+${rp(x.total)}`} tone="in" />
                   ) : (
-                    <EstRow key={x.payer} label={`Gaji dari ${x.payer}, ${rp(x.amount)} tiap bulan (belum jatuh tempo)`} value="—" />
+                    <EstRow key={x.payer} label={`Gaji dari ${x.payer}, ${rp(x.amount)} tiap bulan (belum jatuh tempo)`} value="-" />
                   ))}
                   {est.siggyIn > 0 && <EstRow label="Tagihan Siggy yang udah dibayar" value={`+${rp(est.siggyIn)}`} tone="in" />}
                   <EstRow label={`Keluar myBCA (${est.outCount} transaksi)`} value={`−${rp(est.out)}`} />
@@ -648,16 +649,24 @@ function HeroCard({ data }: { data: FinanceData }) {
 // ============ Pieces ============
 
 function MonthSwitch({ months, month, idx, setMonth }: { months: string[]; month: string; idx: number; setMonth: (k: string) => void }) {
+  // Phone header is tight: "Des '26" there, "Desember 2026" from 640px up.
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 640px)');
+    const on = () => setWide(mq.matches);
+    on(); mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
   return (
-    <div className="flex shrink-0 items-center rounded-full border border-white/[0.07] bg-[#15130C] p-1">
-      <button aria-label="Bulan sebelumnya" disabled={idx <= 0} onClick={() => setMonth(months[idx - 1])} className="fin-press grid h-9 w-9 place-items-center rounded-full text-lg leading-none hover:bg-white/10 disabled:opacity-25">‹</button>
+    <div className="flex shrink-0 items-center rounded-full border border-white/[0.07] bg-[#15130C] p-0.5">
+      <button aria-label="Bulan sebelumnya" disabled={idx <= 0} onClick={() => setMonth(months[idx - 1])} className="fin-press grid h-11 w-11 place-items-center rounded-full hover:bg-white/10 disabled:opacity-25"><Chevron dir="left" size={18} /></button>
       <label className="relative">
         <span className="sr-only">Pilih bulan</span>
-        <select value={month} onChange={e => setMonth(e.target.value)} className="h-9 max-w-[9.5rem] appearance-none truncate bg-transparent px-1 text-center text-[13px] font-semibold outline-none sm:max-w-none sm:px-2 sm:text-sm">
-          {months.slice().reverse().map(k => <option key={k} value={k} className="bg-[#15130C]">{monthLabel(k, true)}</option>)}
+        <select value={month} onChange={e => setMonth(e.target.value)} className="h-11 appearance-none bg-transparent px-1 text-center text-base font-semibold outline-none sm:max-w-none sm:px-2">
+          {months.slice().reverse().map(k => <option key={k} value={k} className="bg-[#15130C]">{monthLabel(k, wide)}</option>)}
         </select>
       </label>
-      <button aria-label="Bulan berikutnya" disabled={idx >= months.length - 1} onClick={() => setMonth(months[idx + 1])} className="fin-press grid h-9 w-9 place-items-center rounded-full text-lg leading-none hover:bg-white/10 disabled:opacity-25">›</button>
+      <button aria-label="Bulan berikutnya" disabled={idx >= months.length - 1} onClick={() => setMonth(months[idx + 1])} className="fin-press grid h-11 w-11 place-items-center rounded-full hover:bg-white/10 disabled:opacity-25"><Chevron dir="right" size={18} /></button>
     </div>
   );
 }
@@ -667,7 +676,7 @@ function Segmented<T extends string>({ value, onChange, options, small }: { valu
     <div role="tablist" className={`flex rounded-full border border-white/[0.06] bg-white/[0.07] p-1 ${small ? '' : 'w-full'}`}>
       {options.map(([v, label]) => (
         <button key={v} role="tab" aria-selected={value === v} onClick={() => onChange(v)}
-          className={`fin-press flex-1 whitespace-nowrap rounded-full font-semibold ${small ? 'min-h-[36px] px-3 text-xs' : 'min-h-[42px] px-4 text-sm'} ${value === v ? 'bg-white text-black' : 'text-[#B8B19D] hover:text-[#EEE9DA]'}`}>
+          className={`fin-press flex-1 whitespace-nowrap rounded-full font-semibold ${small ? 'min-h-[44px] px-3 text-xs' : 'min-h-[42px] px-4 text-sm'} ${value === v ? 'bg-[#FBF8EE] text-[#141000]' : 'text-[#B8B19D] hover:text-[#EEE9DA]'}`}>
           {label}
         </button>
       ))}
@@ -686,26 +695,26 @@ function BarChart({ chart, mode, month, onPick }: { chart: { k: string; in: numb
         {chart.map(c => {
           const on = c.k === month;
           const v = val(c);
-          const h = v ? Math.max(6, (v / max) * 100) : 3;
+          const h = v ? Math.max(6, (v / max) * 100) : 0;
           return (
             <button key={c.k} onClick={() => onPick(c.k)} onMouseEnter={() => setHover(c.k)} onFocus={() => setHover(c.k)} onBlur={() => setHover(null)}
               aria-label={`${monthLabel(c.k, true)}: ${mode} ${rp(v)}`} aria-pressed={on}
               className="group relative flex h-full min-w-0 flex-1 flex-col justify-end">
               {tipKey === c.k && v > 0 && (
-                <span className="fin-num pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-lg bg-white px-2 py-1 text-[11px] font-semibold text-black shadow-lg"
+                <span className="fin-num pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-lg bg-[#FBF8EE] px-2 py-1 text-[11px] font-semibold text-[#141000] shadow-[0_2px_8px_rgba(0,0,0,.35)]"
                   style={{ bottom: `calc(${h}% + 6px)` }}>
                   {rpShort(v)}
                 </span>
               )}
-              <span className={`block w-full rounded-[10px] transition-[height,opacity] duration-500 ${on ? '' : c.full ? 'bg-white/[0.14] group-hover:bg-white/[0.2]' : 'bg-white/[0.09] group-hover:bg-white/[0.15]'}`}
-                style={{ height: `${h}%`, background: on ? (mode === 'keluar' ? 'linear-gradient(180deg,#FFE98A,#FFAE00)' : 'linear-gradient(180deg,#B7FFE2,#4FE0B0)') : undefined }} />
+              <span className={`block w-full rounded-b-[2px] rounded-t-[6px] transition-[height,opacity] duration-300 ease-[cubic-bezier(.23,1,.32,1)] ${on ? '' : c.full ? 'bg-white/[0.14] group-hover:bg-white/[0.2]' : 'bg-white/[0.09] group-hover:bg-white/[0.15]'}`}
+                style={{ height: v ? `${h}%` : '2px', background: on ? (mode === 'keluar' ? '#FFD60A' : '#7DF9C6') : v ? undefined : 'rgba(255,255,255,.06)' }} />
             </button>
           );
         })}
       </div>
       <div className="mt-2 flex gap-1.5 sm:gap-2">
         {chart.map(c => (
-          <span key={c.k} className={`min-w-0 flex-1 truncate text-center text-[10px] ${c.k === month ? 'font-semibold text-white' : 'text-[#8A836F]'}`}>{MONTHS[Number(c.k.slice(5, 7)) - 1]}</span>
+          <span key={c.k} className={`min-w-0 flex-1 truncate text-center text-[11px] ${c.k === month ? 'font-semibold text-white' : 'text-[#8A836F]'}`}>{MONTHS[Number(c.k.slice(5, 7)) - 1]}</span>
         ))}
       </div>
       {chart.some(c => !c.full) && <p className="mt-3 text-[11px] text-[#8A836F]">Bulan tanpa e-statement pakai mutasi live/email, angkanya bisa belum lengkap.</p>}
@@ -716,7 +725,7 @@ function BarChart({ chart, mode, month, onPick }: { chart: { k: string; in: numb
 function Donut({ parts, total }: { parts: { label: string; value: number; color: string }[]; total: number }) {
   const R = 52;
   const C = 2 * Math.PI * R;
-  const gap = parts.length > 1 ? 4 : 0;
+  const gap = parts.length > 1 ? 2 : 0;
   let acc = 0;
   return (
     <div className="mt-4 flex items-center gap-5">
@@ -725,7 +734,7 @@ function Donut({ parts, total }: { parts: { label: string; value: number; color:
         {parts.map(p => {
           const len = total ? (p.value / total) * C : 0;
           const seg = (
-            <circle key={p.label} cx="70" cy="70" r={R} fill="none" stroke={p.color} strokeWidth="16" strokeLinecap="round"
+            <circle key={p.label} cx="70" cy="70" r={R} fill="none" stroke={p.color} strokeWidth="16" strokeLinecap="butt"
               strokeDasharray={`${Math.max(0.01, len - gap)} ${C}`} strokeDashoffset={-acc} />
           );
           acc += len;
@@ -752,7 +761,7 @@ function CategoryTile({ name, count, value, own, color, budget, active, onClick 
   const mine = own ?? value;
   return (
     <button onClick={onClick} aria-pressed={active}
-      className={`fin-tile fin-press min-h-[92px] min-w-0 p-3.5 text-left ${active ? '!border-[#FFD60A] bg-[#2B2610]' : 'hover:bg-[#1D1D22]'}`}>
+      className={`fin-tile fin-press min-h-[92px] min-w-0 p-3.5 text-left ${active ? '!border-[#FFD60A] bg-[#2B2610]' : 'hover:bg-[#1F1C12]'}`}>
       <div className="flex items-center gap-1.5">
         <i className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
         <span className={`truncate text-xs ${name === UNCAT ? 'text-[#8A836F]' : 'text-[#D9D3C1]'}`}>{name}</span>
@@ -777,10 +786,9 @@ function CategorySheet({ tx, options, color, onCancel, onSave }: { tx: Tx; optio
   }, [onCancel]);
   const shown = options.filter(o => !v.trim() || o.includes(v.trim().toLowerCase())).slice(0, 18);
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-6" onClick={onCancel} role="dialog" aria-modal="true" aria-label="Ubah kategori">
-      <div className="fin-sheet w-full max-w-md rounded-t-[28px] border border-white/[0.08] bg-[#17150D] p-5 sm:rounded-[28px]"
+    <div className="fixed inset-0 z-50 flex items-end justify-center overscroll-none bg-black/70 backdrop-blur-sm sm:items-center sm:p-6" onClick={onCancel} role="dialog" aria-modal="true" aria-label="Ubah kategori">
+      <div className="fin-sheet max-h-[calc(100dvh-env(safe-area-inset-top)-12px)] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-[24px] border border-white/[0.08] bg-[#17150D] p-5 sm:rounded-[24px]"
         style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }} onClick={e => e.stopPropagation()}>
-        <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/20 sm:hidden" />
         <p className="text-xs text-[#B8B19D]">{dayLabel(tx.at)} {timeLabel(tx.at)} · {tx.type}</p>
         <div className="mt-1 flex items-baseline justify-between gap-3">
           <p className="min-w-0 truncate text-lg font-semibold">{tx.payee}</p>
@@ -788,13 +796,13 @@ function CategorySheet({ tx, options, color, onCancel, onSave }: { tx: Tx; optio
         </div>
         <form className="mt-4" onSubmit={e => { e.preventDefault(); onSave(v); }}>
           <label className="text-xs font-medium text-[#B8B19D]" htmlFor="fin-cat">Kategori</label>
-          <input id="fin-cat" ref={input} value={v} onChange={e => setV(e.target.value)} maxLength={40} placeholder="mis. makan, transport" autoComplete="off"
-            className="mt-1.5 min-h-[48px] w-full rounded-2xl border border-white/[0.08] bg-white/[0.07] px-4 text-base outline-none focus:border-[#FFD23F]/70" />
+          <input id="fin-cat" ref={input} value={v} onChange={e => setV(e.target.value)} maxLength={40} placeholder="mis. makan, transport" autoComplete="off" enterKeyHint="done" autoCapitalize="none" autoCorrect="off"
+            className="mt-1.5 min-h-[48px] w-full rounded-[16px] border border-white/[0.08] bg-white/[0.07] px-4 text-base outline-none focus:border-[#FFD60A]/70" />
           {shown.length > 0 && (
             <div className="mt-3 flex max-h-40 flex-wrap gap-2 overflow-y-auto">
               {shown.map(o => (
                 <button type="button" key={o} onClick={() => onSave(o)}
-                  className={`fin-press min-h-[40px] rounded-full border px-3.5 text-sm ${o === tx.category ? 'border-[#FFD60A] text-white' : 'border-white/[0.08] text-[#D9D3C1]'}`}
+                  className={`fin-press min-h-[44px] rounded-full border px-3.5 text-sm ${o === tx.category ? 'border-[#FFD60A] text-white' : 'border-white/[0.08] text-[#D9D3C1]'}`}
                   style={{ background: `${color(o)}1F` }}>
                   <i className="mr-1.5 inline-block h-2 w-2 rounded-full align-middle" style={{ background: color(o) }} />{o}
                 </button>
@@ -810,7 +818,7 @@ function CategorySheet({ tx, options, color, onCancel, onSave }: { tx: Tx; optio
           <div className="mt-4 grid grid-cols-[1fr_1fr_1.4fr] gap-2">
             <button type="button" onClick={onCancel} className="fin-press min-h-[50px] rounded-2xl bg-white/[0.1] text-sm font-semibold">Batal</button>
             <button type="button" onClick={() => onSave('')} disabled={!tx.category} className="fin-press min-h-[50px] rounded-2xl bg-white/[0.1] text-sm font-semibold text-[#D9D3C1] disabled:opacity-40">Kosongin</button>
-            <button type="submit" className="fin-press min-h-[50px] rounded-2xl bg-white text-sm font-semibold text-black">Simpan</button>
+            <button type="submit" className="fin-press min-h-[50px] rounded-[16px] bg-[#FBF8EE] text-sm font-semibold text-[#141000]">Simpan</button>
           </div>
         </form>
       </div>
@@ -873,14 +881,11 @@ function TrendChart({ cur, prev, today }: { cur: number[]; prev: number[]; today
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="mt-4 h-32 w-full" preserveAspectRatio="none" role="img" aria-label="Pengeluaran kumulatif per hari, bulan ini dibanding bulan lalu">
       <defs>
-        <linearGradient id="fin-trend" x1="0" x2="0" y1="0" y2="1">
-          <stop offset="0" stopColor="#FFD23F" stopOpacity=".35" /><stop offset="1" stopColor="#FFD23F" stopOpacity="0" />
-        </linearGradient>
       </defs>
       {[0.25, 0.5, 0.75].map(f => <line key={f} x1={P} x2={W - P} y1={y(max * f)} y2={y(max * f)} stroke="rgba(255,255,255,.05)" vectorEffect="non-scaling-stroke" />)}
-      <path d={path(prev)} fill="none" stroke="#52525B" strokeWidth="1.5" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
-      {last >= 0 && <path d={`${path(shown)} L${x(last).toFixed(1)},${H - P} L${x(0).toFixed(1)},${H - P} Z`} fill="url(#fin-trend)" />}
-      <path d={path(shown)} fill="none" stroke="#FFD23F" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+      <path d={path(prev)} fill="none" stroke="#6B6450" strokeWidth="1.5" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
+      {last >= 0 && <path d={`${path(shown)} L${x(last).toFixed(1)},${H - P} L${x(0).toFixed(1)},${H - P} Z`} fill="#FFD60A" fillOpacity=".10" />}
+      <path d={path(shown)} fill="none" stroke="#FFD60A" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
     </svg>
   );
 }
@@ -897,10 +902,9 @@ function BudgetSheet({ category, options, current, spent, color, onCancel, onSav
   }, [onCancel]);
   const amount = Number(v.replace(/\D/g, '')) || 0;
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-6" onClick={onCancel} role="dialog" aria-modal="true" aria-label="Atur budget">
-      <div className="fin-sheet w-full max-w-md rounded-t-[28px] border border-white/[0.08] bg-[#17150D] p-5 sm:rounded-[28px]"
+    <div className="fixed inset-0 z-50 flex items-end justify-center overscroll-none bg-black/70 backdrop-blur-sm sm:items-center sm:p-6" onClick={onCancel} role="dialog" aria-modal="true" aria-label="Atur budget">
+      <div className="fin-sheet max-h-[calc(100dvh-env(safe-area-inset-top)-12px)] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-[24px] border border-white/[0.08] bg-[#17150D] p-5 sm:rounded-[24px]"
         style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }} onClick={e => e.stopPropagation()}>
-        <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/20 sm:hidden" />
         <p className="text-xs text-[#B8B19D]">Budget per bulan</p>
         {category ? (
           <p className="mt-1 flex items-center gap-2 text-lg font-semibold"><i className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: color(category) }} />{category}</p>
@@ -908,7 +912,7 @@ function BudgetSheet({ category, options, current, spent, color, onCancel, onSav
           <div className="mt-2 flex max-h-36 flex-wrap gap-2 overflow-y-auto">
             {options.map(o => (
               <button type="button" key={o} onClick={() => setC(o)}
-                className={`fin-press min-h-[40px] rounded-full border px-3.5 text-sm ${o === c ? 'border-[#FFD60A] text-white' : 'border-white/[0.08] text-[#D9D3C1]'}`}
+                className={`fin-press min-h-[44px] rounded-full border px-3.5 text-sm ${o === c ? 'border-[#FFD60A] text-white' : 'border-white/[0.08] text-[#D9D3C1]'}`}
                 style={{ background: `${color(o)}1F` }}>
                 <i className="mr-1.5 inline-block h-2 w-2 rounded-full align-middle" style={{ background: color(o) }} />{o}
               </button>
@@ -917,7 +921,7 @@ function BudgetSheet({ category, options, current, spent, color, onCancel, onSav
         )}
         <form className="mt-4" onSubmit={e => { e.preventDefault(); if (c) onSave(c, amount || null); }}>
           <label className="text-xs font-medium text-[#B8B19D]" htmlFor="fin-budget">Batas</label>
-          <div className="mt-1.5 flex min-h-[48px] items-center rounded-2xl border border-white/[0.08] bg-white/[0.07] px-4 focus-within:border-[#FFD23F]/70">
+          <div className="mt-1.5 flex min-h-[48px] items-center rounded-[16px] border border-white/[0.08] bg-white/[0.07] px-4 focus-within:border-[#FFD60A]/70">
             <span className="text-[#8A836F]">Rp</span>
             <input id="fin-budget" value={amount ? amount.toLocaleString('id-ID') : ''} onChange={e => setV(e.target.value)} inputMode="numeric" placeholder="1.500.000" autoComplete="off" autoFocus
               className="fin-num min-w-0 flex-1 bg-transparent px-2 text-base outline-none" />
@@ -926,7 +930,7 @@ function BudgetSheet({ category, options, current, spent, color, onCancel, onSav
           <div className="mt-4 grid grid-cols-[1fr_1fr_1.4fr] gap-2">
             <button type="button" onClick={onCancel} className="fin-press min-h-[50px] rounded-2xl bg-white/[0.1] text-sm font-semibold">Batal</button>
             <button type="button" onClick={() => c && onSave(c, null)} disabled={!current} className="fin-press min-h-[50px] rounded-2xl bg-white/[0.1] text-sm font-semibold text-[#D9D3C1] disabled:opacity-40">Hapus</button>
-            <button type="submit" disabled={!c || !amount} className="fin-press min-h-[50px] rounded-2xl bg-white text-sm font-semibold text-black disabled:opacity-40">Simpan</button>
+            <button type="submit" disabled={!c || !amount} className="fin-press min-h-[50px] rounded-[16px] bg-[#FBF8EE] text-sm font-semibold text-[#141000] disabled:opacity-40">Simpan</button>
           </div>
         </form>
       </div>
@@ -949,11 +953,22 @@ function EstRow({ label, value, tone }: { label: string; value: string; tone?: '
 
 function Avatar({ name, color }: { name: string; color: string }) {
   return (
-    <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] text-[15px] font-bold"
+    <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] text-[15px] font-bold"
       style={{ background: 'rgba(255,225,140,0.09)', color, boxShadow: 'inset 0 0 0 1px rgba(255,225,140,0.10)' }} aria-hidden>
       {(name.trim().replace(/^(PT|CV)\.?\s+/i, '')[0] || '?').toUpperCase()}
     </span>
   );
+}
+
+function Chevron({ dir, size = 16 }: { dir: 'up' | 'down' | 'left' | 'right'; size?: number }) {
+  const d = { up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6', left: 'M15 6l-6 6 6 6', right: 'M9 6l6 6-6 6' }[dir];
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={d} /></svg>;
+}
+function Arrow({ up }: { up: boolean }) {
+  return <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={up ? 'M12 19V5M6 11l6-6 6 6' : 'M12 5v14M6 13l6 6 6-6'} /></svg>;
+}
+function XIcon() {
+  return <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden><path d="M6 6l12 12M18 6L6 18" /></svg>;
 }
 
 function EyeIcon({ off }: { off: boolean }) {
