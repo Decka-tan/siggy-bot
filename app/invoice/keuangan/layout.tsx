@@ -7,8 +7,8 @@ export const metadata: Metadata = {
   applicationName: 'Siggy Finance',
   appleWebApp: { capable: true, title: 'Siggy Finance', statusBarStyle: 'black-translucent' },
   icons: {
-    icon: [{ url: '/keuangan/icon-192.png?v=2', sizes: '192x192', type: 'image/png' }],
-    apple: [{ url: '/keuangan/apple-touch-icon.png?v=2', sizes: '180x180', type: 'image/png' }],
+    icon: [{ url: '/keuangan/icon-192.png?v=3', sizes: '192x192', type: 'image/png' }],
+    apple: [{ url: '/keuangan/apple-touch-icon.png?v=3', sizes: '180x180', type: 'image/png' }],
   },
   formatDetection: { telephone: false },
 };
