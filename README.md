@@ -16,8 +16,9 @@
   <img src="docs/readme/siggy-monyet.gif" width="140" alt="kek monyet">
 </p>
 
-> The AI chat (talking to Siggy by mention or `/ask-siggy`) is switched off. Discord did not approve the
-> privileged intents it needs, so the bot runs with `PRIVILEGED_INTENTS=off`. Everything below works without them.
+> Siggy no longer chats. Discord did not approve the privileged intents a chat bot needs, so the bot runs
+> with `PRIVILEGED_INTENTS=off`, and the AI chat, the Ritual community features and the old web pages
+> were removed. Everything below works without those intents.
 
 ## What Siggy does now
 
@@ -100,42 +101,50 @@ and last month's winner can't win again. `/koleksi` shows this month's cards per
 
 ### 5. Other commands
 
-| Group | Commands |
+| Command | What it does |
 |---|---|
-| Crypto | `/price`, `/chart` (candlestick image), `/trending` |
-| Fun | `/hug`, `/slap`, `/pat`, `/highfive`, `/fact`, `/quote`, `/shuffle`, `/rate`, `/howgay`, `/simp` |
-| Utility | `/flip`, `/roll`, `/avatar`, `/choose`, `/leaderboard start/add/end` |
-| Ritual community | `/check` (contributor profile), `/research` (web search), `/mood`, `/stats`, `/top`, `/help` |
+| `/mood` | Post how you feel today with a picture (Great, Good, Normal, Bad, Awful, Umazing, Down, Up) |
+| `/koleksi` | This month's GIF cards |
+| `/help` | Command list |
 
 ### 6. Owner-only finance
 
-A private finance tracker for the bot owner (bank emails, statements, a web page). It only answers the owner and
-other users never see it.
+A private finance tracker for the bot owner (bank emails, statements, and the page at `/invoice/keuangan`).
+It only answers the owner and other users never see it.
 
 ## Running it
 
-The bot is `discord-bot/vps-server.cjs` (Node, discord.js 14), run with PM2. The web app (Next.js, invoice pages)
-runs in a Docker container next to it. Both read and write the same JSON files in `discord-bot/data/`, through
-`updateDB()` and the file lock in `discord-bot/utils/file-lock.cjs`.
+Two processes on one VPS:
+
+- **Bot**: `discord-bot/vps-server.cjs` (Node 24, discord.js 14), run with PM2 from the repo root.
+- **Web**: Next.js app with only the `/invoice` pages (member, admin, keuangan), in a Docker container.
+
+Both read and write the same JSON files in `discord-bot/data/`, always through `updateDB()` and the lock in
+`discord-bot/utils/file-lock.cjs`.
 
 ```bash
 npm install
-cd discord-bot && npm install
-node vps-server.cjs
+npm run bot      # Discord bot
+npm run dev      # web, http://localhost:3000/invoice
 ```
 
-Main settings in `.env`: the Discord bot token and client id, `DISCORD_GUILD_ID`, `PRIVILEGED_INTENTS=off`,
-`API_BASE_URL`, `INTERNAL_API_TOKEN`. Pushing to `main` deploys the web app through GitHub Actions
-(`.github/workflows/deploy-siggy-web.yml`).
+Settings: [`discord-bot/.env.example`](discord-bot/.env.example). Pushing to `main` deploys the web app through
+GitHub Actions ([`deploy-siggy-web.yml`](.github/workflows/deploy-siggy-web.yml)). The bot is updated with
+`git pull` and `pm2 restart siggy` on the VPS.
 
 ## Layout
 
 ```
 discord-bot/
-  vps-server.cjs        bot entry: commands, crons, AutoMod replies
-  commands/             invoice-simple, payment, crypto, fun, utility, leaderboard
-  utils/                invoice-db, payment-db, file-lock, gif-collection, thanks-words.json
+  vps-server.cjs        bot entry: commands, crons, AutoMod replies, internal HTTP API
+  commands/             invoice-simple.cjs, payment.cjs
+  lib/                  finance tracker (bca-*), interaction guard
+  utils/                invoice-db, payment-db, file-lock, gif-collection, reminders, thanks-words.json
   assets/               every GIF and image Siggy posts
-app/invoice/            web pages for bills (member, admin)
+  test/                 finance tests (npm run test:finance)
+app/invoice/            web: member page, admin, keuangan
+app/api/finance/        web: myBCA sync endpoints
+lib/                    myBCA sync proxy used by the web
+scripts/                deploy scripts, monthly invoice recap, dry runs
 docs/readme/            images used in this README
 ```
