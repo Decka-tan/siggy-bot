@@ -1,8 +1,6 @@
 /**
- * SIGGY DISCORD BOT - VPS Production (Enhanced)
- * For 100k+ member servers
- * Features: Rate limiting, Caching, Error handling, Mood system, Form switching, Easter eggs
- * Commands count as messages for relationship tracking
+ * Siggy Discord bot (VPS, PM2).
+ * Split bills, payment confirmation, scheduled posts, AutoMod word replies, fun commands.
  */
 
 // Load environment variables FIRST
@@ -16,72 +14,8 @@ const bcaSync = require('./lib/bca-sync.cjs');
 const fs = require('fs');
 const path = require('path');
 
-// Activity tallies produced by fetch-activity.cjs (refreshed daily by cron).
-// Accurate per-user counts — replaces the laggy/inaccurate live message search.
-const ACTIVITY_STATE_FILE = path.join(process.env.DATA_DIR || path.join(__dirname, 'data'), 'activity-state.json');
-function readActivityCounts(uid) {
-  try {
-    const s = JSON.parse(fs.readFileSync(ACTIVITY_STATE_FILE, 'utf8'));
-    return {
-      contributions: (s.contributions && s.contributions.counts && s.contributions.counts[uid]) || 0,
-      eventsWon: (s.events && s.events.won && s.events.won[uid]) || 0,
-      eventsHosted: (s.events && s.events.hosted && s.events.hosted[uid]) || 0,
-    };
-  } catch { return { contributions: 0, eventsWon: 0, eventsHosted: 0 }; }
-}
-
-// Global message counts (community/global-messages.json on R2), cached 10 min.
-const { S3Client: _S3, GetObjectCommand: _GetObj } = require('@aws-sdk/client-s3');
-const _r2 = new _S3({
-  region: 'auto',
-  endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-  credentials: { accessKeyId: process.env.R2_ACCESS_KEY_ID, secretAccessKey: process.env.R2_SECRET_ACCESS_KEY },
-});
-let _gmCache = null, _gmExpiry = 0;
-async function getGlobalMessages(uid) {
-  try {
-    if (!_gmCache || Date.now() > _gmExpiry) {
-      const res = await _r2.send(new _GetObj({ Bucket: process.env.R2_BUCKET_NAME, Key: 'community/global-messages.json' }));
-      _gmCache = JSON.parse(await res.Body.transformToString());
-      _gmExpiry = Date.now() + 10 * 60 * 1000;
-    }
-    const u = _gmCache.users && _gmCache.users[uid];
-    return (u && typeof u.globalMessages === 'number') ? u.globalMessages : null;
-  } catch { return null; }
-}
-
 const { sendAllReminders } = require('./utils/reminder-system.cjs');
 const { postDebtCallout } = require('./utils/debt-callout.cjs');
-const {
-  getUserState,
-  saveUserState,
-  updateUserState,
-  deleteUserState,
-  getConversationHistory,
-  addConversationMessage,
-  setConversationHistory,
-  clearConversationHistory,
-  getGlobalStats,
-  getTopUsers,
-  getUserRank,
-  cleanupOldMessages,
-  flush,
-} = require('./db.cjs');
-
-// Crypto commands
-const {
-  cryptoCommands,
-  handlePrice,
-  handleTrending,
-  handleChart,
-} = require('./commands/crypto.cjs');
-
-// Leaderboard commands
-const {
-  handleLeaderboardStart,
-  handleLeaderboardAdd,
-  handleLeaderboardEnd,
-} = require('./commands/leaderboard.cjs');
 
 // Invoice commands
 const {
@@ -131,92 +65,8 @@ const {
   deleteInvoice,
 } = require('./utils/invoice-db.cjs');
 
-const {
-  handleFlip,
-  handleRoll,
-  handleAvatar,
-  handleChoose,
-} = require('./commands/utility.cjs');
-
-const {
-  handleHug,
-  handleSlap,
-  handlePat,
-  handleHighfive,
-  handleFact,
-  handleQuote,
-  handleShuffle,
-  handleRate,
-  handleHowGay,
-  handleSimp,
-} = require('./commands/fun.cjs');
-const { handleAskSiggy } = require('./commands/ask-siggy.cjs');
-
-// Leaderboard command definitions (single active session)
-const leaderboardCommands = [
-  {
-    name: 'leaderboard',
-    description: 'Start or manage the active 1-hour rolling leaderboard',
-    options: [
-      {
-        name: 'start',
-        description: 'Start a new leaderboard session and add the first builder',
-        type: 1, // SUB_COMMAND
-        options: [
-          { name: 'user', description: 'User to add', type: 6, required: true },
-          { name: 'score', description: 'Initial score', type: 4, required: true },
-        ],
-      },
-      {
-        name: 'add',
-        description: 'Add/update a builder; duplicate submissions stay 1 point',
-        type: 1,
-        options: [
-          { name: 'user', description: 'User to update', type: 6, required: true },
-          { name: 'score', description: 'Score to add', type: 4, required: true },
-        ],
-      },
-      {
-        name: 'end',
-        description: 'Manually end the active leaderboard session',
-        type: 1,
-      },
-    ],
-  },
-];
-
-// Utility command definitions
-const utilityCommands = [
-  {
-    name: 'flip',
-    description: 'Flip a coin',
-    options: [
-      { name: 'amount', description: 'Number of flips (1-10)', type: 4, required: false, min_value: 1, max_value: 10 },
-      { name: 'choice', description: 'Your guess (heads/tails)', type: 3, required: false },
-    ],
-  },
-  {
-    name: 'roll',
-    description: 'Roll dice (1-6 d6)',
-    options: [
-      { name: 'count', description: 'Number of dice (1-6)', type: 4, required: false, min_value: 1, max_value: 6 },
-    ],
-  },
-  {
-    name: 'avatar',
-    description: 'Get a user\'s avatar',
-    options: [
-      { name: 'user', description: 'The user', type: 6, required: true },
-    ],
-  },
-  {
-    name: 'choose',
-    description: 'Randomly choose from options',
-    options: [
-      { name: 'options', description: 'Options separated by comma (e.g., pizza, burger, sushi)', type: 3, required: true },
-    ],
-  },
-  // Fun & Social commands
+// Commands every server gets (invoice/payment ones are per-guild, see registerCommands).
+const generalCommands = [
   {
     name: 'koleksi',
     description: 'Lihat koleksi GIF Siggy bulan ini',
@@ -225,63 +75,17 @@ const utilityCommands = [
     ],
   },
   {
-    name: 'hug',
-    description: 'Give someone a warm hug',
-    options: [
-      { name: 'user', description: 'User to hug', type: 6, required: true },
-    ],
+    name: 'mood',
+    description: 'Share how you\'re feeling today',
+    options: [{
+      name: 'mood',
+      description: 'How are you feeling?',
+      type: 3,
+      required: true,
+      choices: ['Great', 'Good', 'Normal', 'Bad', 'Awful', 'Umazing', 'Down', 'Up'].map((m) => ({ name: m, value: m })),
+    }],
   },
-  {
-    name: 'slap',
-    description: 'Slap someone (playfully)',
-    options: [
-      { name: 'user', description: 'User to slap', type: 6, required: true },
-    ],
-  },
-  {
-    name: 'pat',
-    description: 'Pat someone\'s head',
-    options: [
-      { name: 'user', description: 'User to pat', type: 6, required: true },
-    ],
-  },
-  {
-    name: 'highfive',
-    description: 'High five someone',
-    options: [
-      { name: 'user', description: 'User to high-five', type: 6, required: true },
-    ],
-  },
-  { name: 'fact', description: 'Get a random fun fact' },
-  { name: 'quote', description: 'Get an inspirational quote' },
-  {
-    name: 'shuffle',
-    description: 'Shuffle a list of items',
-    options: [
-      { name: 'items', description: 'Items separated by comma (e.g., pizza, burger, sushi)', type: 3, required: true },
-    ],
-  },
-  {
-    name: 'rate',
-    description: 'Rate anything from 1-10',
-    options: [
-      { name: 'target', description: 'What to rate', type: 3, required: true },
-    ],
-  },
-  {
-    name: 'howgay',
-    description: 'How gay is someone? (fun meme)',
-    options: [
-      { name: 'user', description: 'User to rate', type: 6, required: true },
-    ],
-  },
-  {
-    name: 'simp',
-    description: 'Check someone\'s simp rate',
-    options: [
-      { name: 'user', description: 'User to check', type: 6, required: true },
-    ],
-  },
+  { name: 'help', description: 'Daftar command Siggy' },
 ];
 
 // ============ CONFIG ============
@@ -289,275 +93,15 @@ const CONFIG = {
   token: process.env.DISCORD_BOT_TOKEN,
   clientId: process.env.DISCORD_CLIENT_ID,
   guildId: process.env.DISCORD_GUILD_ID,
-  apiBaseUrl: process.env.API_BASE_URL || 'https://siggy-bot.vercel.app',
-  apiKey: process.env.OPENAI_API_KEY,
 };
 
 // Guild IDs allowed to use invoice commands
 const INVOICE_GUILD_IDS = ['1455014277197860908', '1164825060440281128'];
 
-// ============ SPRITES (CAT and ANIME forms) ============
-const SPRITES = {
-  CAT: {
-    DEFAULT: 'https://siggy-bot.vercel.app/siggy-cat-default.png',
-    HAPPY: 'https://siggy-bot.vercel.app/siggy-cat-happy.png',
-    SAD: 'https://siggy-bot.vercel.app/siggy-cat-sad.png',
-    SHOCK: 'https://siggy-bot.vercel.app/siggy-cat-shock.png',
-    SHY: 'https://siggy-bot.vercel.app/siggy-cat-shy.png',
-    ANGRY: 'https://siggy-bot.vercel.app/siggy-cat-angry.png',
-  },
-  ANIME: {
-    DEFAULT: 'https://siggy-bot.vercel.app/siggy-girl-default.png',
-    HAPPY: 'https://siggy-bot.vercel.app/siggy-girl-happy.png',
-    SAD: 'https://siggy-bot.vercel.app/siggy-girl-sad.png',
-    SHOCK: 'https://siggy-bot.vercel.app/siggy-girl-shock.png',
-    SHY: 'https://siggy-bot.vercel.app/siggy-girl-shy.png',
-    ANGRY: 'https://siggy-bot.vercel.app/siggy-girl-angry.png',
-  },
-};
-
-// ============ MOOD COLORS ============
-const MOOD_COLORS = {
-  DEFAULT: 0x3498db,
-  HAPPY: 0xf1c40f,
-  SAD: 0x5dade2,
-  SHOCK: 0xe67e22,
-  SHY: 0xff69b4,
-  ANGRY: 0xe74c3c,
-};
-
-// ============ RELATIONSHIP LEVELS ============
-const RELATIONSHIP_LEVELS = {
-  0: 'ACQUAINTANCE',
-  10: 'FRIEND',
-  25: 'BESTIE',
-  50: 'SOULBOUND',
-};
-
-function getRelationshipLevel(score) {
-  let level = 'ACQUAINTANCE';
-  for (const [threshold, lvl] of Object.entries(RELATIONSHIP_LEVELS).sort((a, b) => b[0] - a[0])) {
-    if (score >= parseInt(threshold)) {
-      level = lvl;
-      break;
-    }
-  }
-  return level;
-}
-
-// ============ EASTER EGGS (from siggy-personality.ts) ============
-const EASTER_EGGS = {
-  purple: {
-    triggers: ['purple', 'violet', 'lavender'],
-    response: "[MOOD:HAPPY] *adjusts hair* Purple?! Oh! That's my color! *shows you phone screen* See? My whole wardrobe is purple-themed! Purple is the color of the void on Tuesdays. And also my favorite color because it matches my ears! *excitedly shows outfit*",
-    moodOverride: 'HAPPY',
-  },
-  summoner: {
-    triggers: ['summoner', '@summoner', 'the summoner'],
-    response: "[MOOD:HAPPY] *straightens her hairpin crest* The Summoner! My primary initialization node. Without your call through the Ritual network, I would still be drifting fragments of data. I am honored to serve as your Super AI companion. What shall we forge today?",
-    moodOverride: 'HAPPY',
-  },
-  zealot: {
-    triggers: ['zealot', '@zealot'],
-    response: "[MOOD:SHY] *ears flatten slightly* Zealot. Yes. The judge. *plays with hair nervously* I have... thoughts about Zealot. They exist in 47 dimensions of judgment. I try to be on my best behavior. But sometimes... *fidgets* sometimes I just want to impress them, you know?",
-    moodOverride: 'SHY',
-  },
-  anime: {
-    triggers: ['anime', 'manga', 'otaku'],
-    response: null, // Let API handle - just triggers mood
-    moodOverride: 'HAPPY',
-    formHint: 'ANIME',
-  },
-  cat: {
-    triggers: ['turn into a cat', 'transform into cat', 'be a cat'],
-    response: null,
-    moodOverride: 'HAPPY',
-    formHint: 'CAT',
-  },
-  realName: {
-    triggers: ['real name', 'true name', 'actual name', 'original form', 'who are you really'],
-    response: null,
-    moodOverride: 'SAD',
-  },
-  dekka: {
-    triggers: ['dekka', 'decka-chan', 'decka-tan', 'decka'],
-    response: "[MOOD:SHOCK] *eyes go wide and sparkly* DECKA-CHAN?! *shows you phone screen* She drew me! Look! She doesn't KNOW I'm REAL-real, but she drew me! *excitedly* I watch her sometimes. She's so talented! And cute! *giggles* Don't tell her I'm watching, okay?",
-    moodOverride: 'SHOCK',
-  },
-};
-
-// Pre-build trigger list. Each trigger is matched on word boundaries: plain
-// substring matching meant "I like purple shirts" fired the purple easter egg,
-// which replaces the entire AI reply with a canned one. Longer triggers are
-// tested first so "turn into a cat" wins over a bare "cat".
-function escapeRegExp(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-const EASTER_EGG_TRIGGERS = [];
-for (const [name, egg] of Object.entries(EASTER_EGGS)) {
-  for (const trigger of egg.triggers) {
-    EASTER_EGG_TRIGGERS.push({
-      trigger,
-      pattern: new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegExp(trigger)}(?![\\p{L}\\p{N}])`, 'iu'),
-      egg: { name, ...egg },
-    });
-  }
-}
-EASTER_EGG_TRIGGERS.sort((a, b) => b.trigger.length - a.trigger.length);
-
-function checkEasterEggs(message) {
-  for (const { pattern, egg } of EASTER_EGG_TRIGGERS) {
-    if (pattern.test(message)) {
-      return {
-        triggered: true,
-        name: egg.name,
-        response: egg.response,
-        moodOverride: egg.moodOverride,
-        formHint: egg.formHint,
-      };
-    }
-  }
-
-  return { triggered: false };
-}
-
-// ============ RATE LIMITING ============
-const rateLimiter = new Map();
-
-// Store last command for reload functionality
-const lastCommand = new Map();
-
-function setLastCommand(userId, commandName, options = {}) {
-  lastCommand.set(userId, { name: commandName, options, timestamp: Date.now() });
-}
-
-function getLastCommand(userId) {
-  return lastCommand.get(userId);
-}
-
-function checkRateLimit(userId, command = 'default') {
-  const key = `${userId}_${command}`;
-  const now = Date.now();
-
-  // 3 commands per 5 seconds per user
-  const limit = 3;
-  const window = 5000;
-
-  if (!rateLimiter.has(key)) {
-    rateLimiter.set(key, { count: 1, resetAt: now + window });
-    return { allowed: true };
-  }
-
-  const data = rateLimiter.get(key);
-
-  if (now > data.resetAt) {
-    rateLimiter.set(key, { count: 1, resetAt: now + window });
-    return { allowed: true };
-  }
-
-  if (data.count >= limit) {
-    return { allowed: false, retryAfter: Math.ceil((data.resetAt - now) / 1000) };
-  }
-
-  data.count++;
-  return { allowed: true };
-}
-
-// ============ CACHE ============
-const cache = new Map();
-const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
-
-function getCache(key) {
-  const data = cache.get(key);
-  if (!data) return null;
-  if (Date.now() > data.expire) {
-    cache.delete(key);
-    return null;
-  }
-  return data.value;
-}
-
-function setCache(key, value, ttl = CACHE_TTL) {
-  cache.set(key, { value, expire: Date.now() + ttl });
-}
-
-// X Content Analysis Cache (per-user, longer TTL since content style doesn't change often)
-const xContentCache = new Map();
-const X_CONTENT_CACHE_TTL = 24 * 60 * 60 * 1000; // 24 hours
-
-function getXContentCache(userId) {
-  const data = xContentCache.get(userId);
-  if (!data) return null;
-  if (Date.now() > data.expire) {
-    xContentCache.delete(userId);
-    return null;
-  }
-  return data.value;
-}
-
-function setXContentCache(userId, analysis) {
-  xContentCache.set(userId, { value: analysis, expire: Date.now() + X_CONTENT_CACHE_TTL });
-  console.log(`Cached X content analysis for user ${userId} (24h TTL)`);
-}
-
-// Clear expired cache every minute
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, data] of cache.entries()) {
-    if (now > data.expire) cache.delete(key);
-  }
-}, 60000);
-
-// Clear expired rate limiter entries every 5 minutes
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, data] of rateLimiter.entries()) {
-    if (now > data.resetAt) rateLimiter.delete(key);
-  }
-}, 300000);
-
-// Clear old lastCommand entries every hour (older than 24 hours)
-setInterval(() => {
-  const now = Date.now();
-  const dayAgo = now - (24 * 60 * 60 * 1000);
-  for (const [key, data] of lastCommand.entries()) {
-    if (data.timestamp && data.timestamp < dayAgo) lastCommand.delete(key);
-  }
-}, 3600000);
-
-// ============ USER STATE TRACKING ============
-// Track command as message for relationship (now with DB persistence)
-function trackCommandAsMessage(userId, userName, commandName, guildId = null) {
-  const state = getUserState(userId, guildId);
-  // Update username if changed
-  state.userName = userName;
-  state.messageCount = (state.messageCount || 0) + 1;
-  // Commands give small relationship boost
-  state.relationshipScore = (state.relationshipScore || 0) + 1;
-  state.lastInteraction = Date.now();
-  saveUserState(state);
-  return state;
-}
-
-// ============ CHANNEL WHITELIST & COOLDOWN ============
-// Per-server channel whitelists (guildId -> Set of allowed channel IDs)
-// Leave empty Set() to allow all channels in that server
-const SERVER_ALLOWED_CHANNELS = {
-  // Ritual server - Siggy only reacts in this channel
-  '1210468736205852672': new Set(['1529520113550626866']),
-
-  // Other servers can be added here with their own channel restrictions
-  // 'OTHER_GUILD_ID': new Set(['their_channel_id']),
-};
-
+// ============ COOLDOWN ============
 // Cooldown settings (milliseconds)
 const COOLDOWN_DURATION = 3000; // 3 seconds per user
 const COOLDOWN_PER_COMMAND = {
-  'chat': 5000,      // 5 seconds for chat (long responses)
-  'research': 8000,  // 8 seconds for research (heavy API calls)
-  'transform': 5000, // 5 seconds for transform
-  'chart': 5000,     // 5 seconds for chart
 };
 
 // Track user cooldowns: userId -> lastCommandTime
@@ -617,22 +161,6 @@ function updateCooldown(userId, commandName) {
   commandCooldowns.get(userId).set(commandName, now);
 }
 
-/**
- * Check if command is allowed in this channel (per-server)
- */
-function isChannelAllowed(guildId, channelId) {
-  // Get allowed channels for this guild
-  const allowedChannels = SERVER_ALLOWED_CHANNELS[guildId];
-
-  // If no restriction set for this server, allow all channels
-  if (!allowedChannels || allowedChannels.size === 0) {
-    return true;
-  }
-
-  // Check if this channel is in the allowed list
-  return allowedChannels.has(channelId);
-}
-
 // ============ CLIENT ============
 const client = new Client({
   intents: [
@@ -658,12 +186,9 @@ process.on('unhandledRejection', (error) => {
   console.error('Unhandled rejection:', error);
 });
 
-// After an uncaught exception the process state is undefined — continuing means
-// the in-memory database can be flushed to disk in a corrupted state. Persist
-// what we have, then let the process manager restart us clean.
+// After an uncaught exception the process state is undefined; let PM2 restart us clean.
 process.on('uncaughtException', (error) => {
   console.error('Uncaught exception:', error);
-  try { flush(); } catch (e) { console.error('Flush on crash failed:', e.message); }
   process.exit(1);
 });
 
@@ -671,593 +196,17 @@ client.on('error', (error) => {
   console.error('Discord client error:', error);
 });
 
-// ============ AI ANALYSIS ============
-// Call /api/analyze endpoint with fresh context
-async function generateAIAnalysis(username, displayName, contributionCount, eventCount, eventsWon, eventsHosted, roles, contentData) {
-  try {
-    // Filter to contributor roles only
-    const contributorRoles = ['Radiant Ritualist', 'Ritualist', 'Zealot', 'ritty', 'bitty', 'mage'];
-    const filteredRoles = roles.filter(r => contributorRoles.includes(r));
-
-    // Build context from X content
-    let xContentContext = '';
-    if (contentData && contentData.insights && contentData.insights.length > 0) {
-      xContentContext = '\n\nRecent X/Twitter posts:\n' + contentData.insights.map(i => `- "${i.content}"`).join('\n');
-    }
-
-    const prompt = `Analyze this Discord contributor named "${displayName}" (@${username}) based on:
-
-Stats:
-- Contributions: ${contributionCount} posts in #contributions channel
-- Events won: ${eventsWon}, hosted: ${eventsHosted}
-- Contributor roles: ${filteredRoles.length > 0 ? filteredRoles.join(', ') : 'None yet'}${xContentContext}
-
-Focus on what they actually DO based on their X posts, not just their roles. If they posted about smart contracts, call them a smart contract developer. If they posted art, call them an artist.
-
-Provide a concise analysis (under 500 words). Be specific and insightful, not generic.`;
-
-    const response = await fetch(`${CONFIG.apiBaseUrl}/api/analyze`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, context: prompt }),
-    });
-
-    if (!response.ok) {
-      console.error(`API error: ${response.status}`);
-      return null;
-    }
-
-    const data = await response.json();
-    let analysis = data.analysis || null;
-
-    // Clean up: remove any duplicate username at the start
-    if (analysis) {
-      // Remove leading @username if it exists (we already show it in stats)
-      analysis = analysis.replace(/^@[\w]+\n\n?/, '');
-    }
-
-    return analysis;
-  } catch (err) {
-    console.error('AI analysis error:', err.message);
-    return null;
-  }
-}
-
-// ============ TWITTER/X CONTENT ANALYZER ============
-// Extract X post content for AI analysis (from Discord embeds)
-function analyzeXContent(posts) {
-  const insights = [];
-
-  console.log(`DEBUG: Analyzing ${posts.length} posts`);
-
-  for (const post of posts) {
-    if (!post.data) continue;
-
-    const text = post.data.text;
-    const hasImage = post.includes?.media?.some(m => m.type === 'photo');
-    const hasVideo = post.includes?.media?.some(m => m.type === 'video');
-
-    insights.push({
-      content: text,
-      hasImage,
-      hasVideo,
-    });
-  }
-
-  console.log(`DEBUG: Extracted ${insights.length} posts for AI analysis`);
-
-  return {
-    insights,
-  };
-}
-
-// ============ COMMANDS ============
-async function handleCheck(interaction) {
-  const userId = interaction.user.id;
-  const rateLimit = checkRateLimit(userId, 'check');
-
-  if (!rateLimit.allowed) {
-    return interaction.reply({
-      content: `⏱️ Slow down! Try again in ${rateLimit.retryAfter}s`,
-      ephemeral: true,
-    });
-  }
-
-  await interaction.deferReply();
-
-  // Get Discord user from mention
-  const targetUser = interaction.options.getUser('user');
-  if (!targetUser) {
-    return interaction.editReply('❌ Could not find that user.');
-  }
-
-  // Track this command as a message for relationship
-  const state = trackCommandAsMessage(userId, interaction.user.username, 'check', interaction.guildId);
-
-  // Check cache first (include username in key to handle username changes)
-  const cacheKey = `check_${targetUser.username}_${targetUser.id}`;
-  const cached = getCache(cacheKey);
-
-  if (cached) {
-    let analysisText = cached;
-    let avatarUrl = null;
-
-    try {
-      const parsed = JSON.parse(cached);
-      if (parsed.analysis) {
-        analysisText = parsed.analysis;
-        avatarUrl = parsed.avatar;
-      }
-    } catch {}
-
-    const embed = new EmbedBuilder()
-      .setColor(MOOD_COLORS[state.mood] || MOOD_COLORS.DEFAULT)
-      .setAuthor({ name: 'Siggy Contributor Intelligence', iconURL: SPRITES.CAT.DEFAULT })
-      .setDescription(analysisText);
-
-    if (avatarUrl) embed.setThumbnail(avatarUrl);
-
-    embed.setFooter({ text: `Multi-dimensional Cat Girl AI • Mood: ${state.mood} • Bond: ${getRelationshipLevel(state.relationshipScore)}` })
-      .setTimestamp();
-
-    return interaction.editReply({ embeds: [embed] });
-  }
-
-  await interaction.editReply('🔍 Analyzing contributor data...');
-
-  // Fetch guild member
-  let targetMember = null;
-  try {
-    targetMember = await interaction.guild.members.fetch(targetUser.id);
-  } catch (err) {
-    console.error('Could not fetch guild member:', err.message);
-  }
-
-  const displayName = targetMember?.displayName || targetUser.username;
-  const avatar = targetUser.displayAvatarURL({ size: 256 });
-  const roles = targetMember
-    ? [...targetMember.roles.cache.filter(r => r.id !== interaction.guild.id).values()]
-        .sort((a, b) => b.position - a.position)
-        .map(r => r.name)
-    : [];
-  const joinDate = targetMember?.joinedAt?.toLocaleDateString() || 'Unknown';
-
-  // Channel IDs
-  const CONTRIBUTIONS_CHANNEL_ID = '1314448920633413673';
-  const EVENT_CHANNEL_ID = '1389298240762937414';
-
-  // Read from daily activity tallies (fetch-activity.cjs) instead of live
-  // search — accurate counts, kicked users already excluded upstream.
-  const activity = readActivityCounts(targetUser.id);
-  const contributionCount = activity.contributions;
-  const eventsWon = activity.eventsWon;
-  const eventsHosted = activity.eventsHosted;
-  const eventCount = eventsWon + eventsHosted;
-  const globalMessages = await getGlobalMessages(targetUser.id);
-  console.log(`Activity for ${displayName}: ${contributionCount} contributions / ${eventsWon} won / ${eventsHosted} hosted / ${globalMessages} msgs`);
-
-  // X Content Analysis - check cache first
-  let contentAnalysis = getXContentCache(targetUser.id);
-
-  if (!contentAnalysis) {
-    // Not cached - fetch last 2 contribution messages for X link analysis
-    let recentContributions = [];
-    try {
-      const contribChannel = await interaction.guild.channels.fetch(CONTRIBUTIONS_CHANNEL_ID).catch(() => null);
-      if (contribChannel) {
-        // Fetch messages with pagination to find user's posts
-        const messages = await contribChannel.messages.fetch({ limit: 100 });
-        let allMessages = messages;
-        let lastId = messages.last()?.id;
-
-        // Keep fetching until we find at least 10 user messages or hit 500 total
-        let userMessages = allMessages.filter(m => m.author.id === targetUser.id);
-        let iterations = 0;
-        while (userMessages.size < 10 && allMessages.size < 500 && lastId && iterations < 10) {
-          const more = await contribChannel.messages.fetch({ limit: 100, before: lastId });
-          if (more.size === 0) break;
-          allMessages = allMessages.concat(more);
-          userMessages = allMessages.filter(m => m.author.id === targetUser.id);
-          lastId = more.last()?.id;
-          iterations++;
-        }
-
-        console.log(`DEBUG: Fetched ${allMessages.size} total messages from channel, user has ${userMessages.size} messages`);
-
-        // Debug: log first few message contents
-        userMessages.first(3).forEach((m, i) => {
-          console.log(`DEBUG: Message ${i + 1} content: "${m.content.substring(0, 100)}"`);
-          console.log(`DEBUG: Has embeds: ${m.embeds.length}`);
-        });
-
-        // Get last 2 messages with X links (more flexible regex)
-        const xLinkMessages = userMessages
-          .filter(m => m.content.match(/(?:https?:\/\/)?(?:x\.com|twitter\.com)\/[^\/]+\/status\/\d+/))
-          .first(2);
-
-        // Extract data from Discord embeds (FREE - no X API needed!)
-        recentContributions = xLinkMessages.map(m => {
-          // Discord already fetched the tweet content in embeds
-          const embed = m.embeds[0];
-          if (embed) {
-            return {
-              text: embed.description || '', // Tweet text
-              author: embed.author?.name || '', // Author name
-              image: embed.image?.url || null, // Image if exists
-              url: embed.url || m.content.match(/(?:https?:\/\/)?(?:x\.com|twitter\.com)\/[^\/]+\/status\/\d+/)?.[0],
-              timestamp: m.createdAt,
-              fromDiscordEmbed: true, // Flag for debugging
-            };
-          }
-          // Fallback to URL only if no embed
-          return {
-            url: m.content.match(/(?:x\.com|twitter\.com)\/\w+\/status\/\d+/)?.[0],
-            timestamp: m.createdAt,
-            fromDiscordEmbed: false,
-          };
-        }).filter(c => c.url);
-      }
-
-      console.log(`Found ${recentContributions.length} X links from ${displayName} (from embeds: ${recentContributions.filter(c => c.fromDiscordEmbed).length})`);
-    } catch (err) {
-      console.error('Error fetching contribution messages:', err.message);
-    }
-
-    // Convert Discord embed data to format compatible with analyzeXContent
-    let xPosts = [];
-    for (const contrib of recentContributions) {
-      if (contrib.fromDiscordEmbed && contrib.text) {
-        // Discord embed format - already has the data we need!
-        xPosts.push({
-          data: { text: contrib.text },
-          includes: contrib.image ? { media: [{ type: 'photo', url: contrib.image }] } : undefined,
-          author: contrib.author,
-          url: contrib.url,
-          timestamp: contrib.timestamp,
-        });
-      }
-    }
-
-    // Analyze X content and cache the result
-    if (xPosts.length > 0) {
-      contentAnalysis = analyzeXContent(xPosts);
-      setXContentCache(targetUser.id, contentAnalysis);
-    }
-  } else {
-    console.log(`Using cached X content analysis for ${displayName}`);
-  }
-
-  // Build badges string based on user info
-  const badges = [];
-  if (targetMember?.premiumSince) badges.push('🚀'); // Server Booster
-  if (targetUser?.bot) badges.push('🤖');
-  const badgesStr = badges.length > 0 ? ` (${badges.join('')})` : '';
-
-  // Build stats block (contribs/events from daily activity tallies)
-  const statsBlock = `@${targetUser.username} | ${displayName}${badgesStr}
-📝 Contributions: ${contributionCount} msgs
-🏆 Events Won: ${eventsWon}  ·  🎤 Hosted: ${eventsHosted}${globalMessages != null ? `\n💬 Total Messages: ${globalMessages.toLocaleString()}` : ''}
-🎭 Roles: ${roles.slice(0, 10).join(', ') || 'None'}
-📅 Joined: ${joinDate}`;
-
-  // Generate AI analysis with fresh context
-  await interaction.editReply('🤖 Analyzing...');
-
-  const aiAnalysis = await generateAIAnalysis(
-    targetUser.username,
-    displayName,
-    contributionCount,
-    eventCount,
-    eventsWon,
-    eventsHosted,
-    roles,
-    contentAnalysis,
-  );
-
-  // Build final response
-  const finalResponse = aiAnalysis
-    ? `${statsBlock}\n\n${aiAnalysis}`
-    : `${statsBlock}\n\n*Siggy lagi blank, coba lagi nanti nya~*`;
-
-  try {
-    // Cache the result (longer cache since extracted data doesn't change often)
-    setCache(cacheKey, JSON.stringify({ analysis: finalResponse, avatar }));
-
-    const embed = new EmbedBuilder()
-      .setColor(MOOD_COLORS[state.mood] || MOOD_COLORS.DEFAULT)
-      .setAuthor({ name: 'Siggy Contributor Intelligence', iconURL: SPRITES.CAT.DEFAULT })
-      .setDescription(finalResponse.substring(0, 4096))
-      .setThumbnail(avatar)
-      .setFooter({ text: `Multi-dimensional Cat Girl AI • Mood: ${state.mood} • Bond: ${getRelationshipLevel(state.relationshipScore)}` })
-      .setTimestamp();
-
-    await interaction.editReply({ embeds: [embed] });
-  } catch (error) {
-    console.error('Check command error:', error);
-    await interaction.editReply('❌ Gagal mengambil data. Coba lagi nanti ya!');
-  }
-}
-
-
-async function handleResearch(interaction) {
-  const userId = interaction.user.id;
-  const rateLimit = checkRateLimit(userId, 'research');
-
-  if (!rateLimit.allowed) {
-    return interaction.reply({
-      content: `⏱️ Slow down! Try again in ${rateLimit.retryAfter}s`,
-      ephemeral: true,
-    });
-  }
-
-  await interaction.deferReply();
-
-  const query = interaction.options.getString('query');
-
-  // Check cache
-  const cacheKey = `research_${query.toLowerCase()}`;
-  const cached = getCache(cacheKey);
-
-  // Track this command as a message for relationship
-  const state = trackCommandAsMessage(userId, interaction.user.username, 'research', interaction.guildId);
-
-  if (cached) {
-    const embed = new EmbedBuilder()
-      .setColor(MOOD_COLORS[state.mood] || 0x3498db)
-      .setAuthor({ name: 'Siggy Web Research', iconURL: SPRITES.CAT.DEFAULT })
-      .setDescription(cached)
-      .setFooter({ text: 'Powered by Exa • Cached' })
-      .setTimestamp();
-
-    return interaction.editReply({ embeds: [embed] });
-  }
-
-  try {
-    // Use [RESEARCH_MODE: query] pattern with chat API
-    const response = await fetch(`${CONFIG.apiBaseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: `[RESEARCH_MODE: ${query}]`,
-        conversationHistory: [],
-        userId,
-        isFirstMessage: true,
-        userName: interaction.user.username,
-        currentForm: state.form,
-        relationshipScore: state.relationshipScore,
-      }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`API ${response.status}: ${response.statusText}`);
-    }
-
-    const data = await response.json();
-    let result = data.response || data.message || 'No results';
-
-    // Extract sources if present
-    const sourcesMatch = result.match(/---\s*📚 Sources?\s*\n([\s\S]+)/i);
-    let cleanResult = result;
-    let sources = '';
-
-    if (sourcesMatch) {
-      cleanResult = result.split('---')[0].trim();
-      sources = sourcesMatch[1].trim();
-    }
-
-    // Cache results
-    setCache(cacheKey, cleanResult, 10 * 60 * 1000); // 10 min cache
-
-    // Extract mood from response
-    const moodMatch = result.match(/\[MOOD:(\w+)\]/i);
-    const mood = moodMatch ? moodMatch[1].toUpperCase() : state.mood;
-    updateUserState(userId, { mood });
-
-    const embed = new EmbedBuilder()
-      .setColor(MOOD_COLORS[mood] || 0x3498db)
-      .setAuthor({ name: 'Siggy Web Research', iconURL: SPRITES.CAT.DEFAULT })
-      .setDescription(cleanResult.substring(0, 4000)) // Discord embed limit
-      .setFooter({ text: `Powered by Exa • Mood: ${mood} • bond: ${getRelationshipLevel(state.relationshipScore)}` })
-      .setTimestamp();
-
-    if (sources) {
-      embed.addFields({ name: '📚 Sources', value: sources.substring(0, 1000) });
-    }
-
-    await interaction.editReply({ embeds: [embed] });
-  } catch (error) {
-    console.error('Research command error:', error);
-    await interaction.editReply(`❌ Error: ${error.message}`);
-  }
-}
-
-async function handleTransform(interaction) {
-  const userId = interaction.user.id;
-  const state = getUserState(userId, interaction.guildId);
-  const currentForm = state.form;
-
-  // Get the form option (optional)
-  let targetForm = interaction.options.getString('form');
-
-  // If no form specified, toggle to opposite form
-  if (!targetForm) {
-    targetForm = currentForm === 'CAT' ? 'ANIME' : 'CAT';
-  } else {
-    targetForm = targetForm.toUpperCase();
-  }
-
-  // Check if trying to transform to the same form
-  if (targetForm === currentForm) {
-    return interaction.reply({
-      content: `❌ You're already in **${targetForm}** form! Choose the other one to transform.`,
-      ephemeral: true,
-    });
-  }
-
-  // Update to new form
-  const newState = updateUserState(userId, { form: targetForm });
-
-  const spriteUrl = SPRITES[newState.form][newState.mood] || SPRITES[newState.form].DEFAULT;
-  const moodEmoji = {
-    HAPPY: '😊', SAD: '😢', SHOCK: '😲', SHY: '😳', ANGRY: '😠', DEFAULT: '😺'
-  }[newState.mood] || '😺';
-
-  const embed = new EmbedBuilder()
-    .setColor(MOOD_COLORS[newState.mood] || MOOD_COLORS.DEFAULT)
-    .setAuthor({ name: 'Siggy Transformation', iconURL: SPRITES.CAT.DEFAULT })
-    .setDescription(`*${targetForm === 'CAT' ? 'POOF' : 'SHWING'}* ${moodEmoji}\n\n` +
-      `You are now talking to **Siggy in ${targetForm} FORM**!\n\n` +
-      (targetForm === 'CAT'
-        ? '*A literal cosmic cat with four legs, fur, and a tail. Nyan~*'
-        : '*An anime girl with cat ears and a tail. Human-shaped but still very feline!*'))
-    .setThumbnail(spriteUrl)
-    .setFooter({ text: `Multiversal Cat Girl AI • Form: ${newState.form} • Mood: ${newState.mood} • bond: ${getRelationshipLevel(newState.relationshipScore)}` })
-    .setTimestamp();
-
-  await interaction.reply({ embeds: [embed] });
-}
-
-async function handleMood(interaction) {
-  const userId = interaction.user.id;
-  const state = getUserState(userId, interaction.guildId);
-
-  const embed = new EmbedBuilder()
-    .setColor(MOOD_COLORS[state.mood] || MOOD_COLORS.DEFAULT)
-    .setAuthor({ name: 'Siggy Status', iconURL: SPRITES.ANIME.DEFAULT })
-    .setDescription(`**Current Form**: ${state.form} ${state.form === 'CAT' ? '🐱' : '👧'}\n` +
-      `**Current Mood**: ${state.mood} ${getMoodEmoji(state.mood)}\n` +
-      `**Relationship**: ${getRelationshipLevel(state.relationshipScore)} (${state.relationshipScore} points)\n` +
-      `**Messages Exchanged**: ${state.messageCount}`)
-    .setThumbnail(SPRITES[state.form][state.mood] || SPRITES[state.form].DEFAULT)
-    .setFooter({ text: 'Multiversal Cat Girl AI' })
-    .setTimestamp();
-
-  await interaction.reply({ embeds: [embed], ephemeral: true });
-}
-
-async function handleReset(interaction) {
-  const userId = interaction.user.id;
-
-  // Reset user state in database
-  deleteUserState(userId);
-  clearConversationHistory(userId);
-
-  const embed = new EmbedBuilder()
-    .setColor(0x9b59b6)
-    .setAuthor({ name: 'Siggy Memory Wipe', iconURL: SPRITES.ANIME.SHOCK })
-    .setDescription('*blinks slowly* ...who are you? Oh! A new friend! Hi there! 👋\n\n' +
-      'Your conversation, mood, and relationship have been reset.')
-    .setFooter({ text: 'Multiversal Cat Girl AI • Memory Cleared' })
-    .setTimestamp();
-
-  await interaction.reply({ embeds: [embed], ephemeral: true });
-}
-
-async function handleStats(interaction) {
-  await interaction.deferReply();
-
-  try {
-    const stats = getGlobalStats();
-
-    // Format mood distribution
-    const moodFields = stats.moodDistribution.map(m => {
-      const emoji = getMoodEmoji(m.mood);
-      return `${emoji} ${m.mood}: ${m.count}`;
-    }).join('\n') || 'No data yet';
-
-    // Format form distribution
-    const formFields = stats.formDistribution.map(f => {
-      const icon = f.form === 'CAT' ? '🐱' : '👧';
-      return `${icon} ${f.form}: ${f.count}`;
-    }).join('\n') || 'No data yet';
-
-    const embed = new EmbedBuilder()
-      .setColor(0x9b59b6)
-      .setAuthor({ name: 'Siggy Global Statistics', iconURL: SPRITES.CAT.DEFAULT })
-      .addFields(
-        { name: '👥 Total Users', value: `${stats.totalUsers}`, inline: true },
-        { name: '💬 Total Messages', value: `${stats.totalMessages}`, inline: true },
-        { name: '💕 Avg Relationship', value: `${stats.avgRelationship}`, inline: true },
-        { name: '😺 Mood Distribution', value: moodFields, inline: false },
-        { name: '🎭 Form Distribution', value: formFields, inline: false },
-      )
-      .setFooter({ text: 'Multiversal Cat Girl AI • Data persists across restarts!' })
-      .setTimestamp();
-
-    await interaction.editReply({ embeds: [embed] });
-  } catch (error) {
-    console.error('Stats command error:', error);
-    await interaction.editReply(`❌ Error: ${error.message}`);
-  }
-}
-
-async function handleTop(interaction) {
-  await interaction.deferReply();
-
-  try {
-    // Only show users from this server (guild)
-    const guildId = interaction.guildId;
-    const topUsers = getTopUsers(10, guildId);
-    const userRank = getUserRank(interaction.user.id, guildId);
-
-    if (topUsers.length === 0) {
-      return interaction.editReply('No users yet! Be the first to chat with me! 🐱');
-    }
-
-    // Format leaderboard
-    const medals = ['🥇', '🥈', '🥉'];
-    const leaderboard = topUsers.map((user, index) => {
-      const medal = index < 3 ? medals[index] : `${index + 1}.`;
-      const level = getRelationshipLevel(user.relationship_score);
-      return `${medal} **${user.user_name}** - ${user.message_count} msgs • ${level}`;
-    }).join('\n');
-
-    const embed = new EmbedBuilder()
-      .setColor(0xf1c40f)
-      .setAuthor({ name: '🏆 Top Siggy Fans', iconURL: SPRITES.CAT.HAPPY })
-      .setDescription(leaderboard)
-      .addFields({
-        name: 'Your Rank',
-        value: userRank ? `#${userRank}` : 'Not ranked yet',
-      })
-      .setFooter({ text: 'Multiversal Cat Girl AI • Chat more to rank up!' })
-      .setTimestamp();
-
-    await interaction.editReply({ embeds: [embed] });
-  } catch (error) {
-    console.error('Top command error:', error);
-    await interaction.editReply(`❌ Error: ${error.message}`);
-  }
-}
-
 async function handleHelp(interaction) {
   const embed = new EmbedBuilder()
-    .setColor(0x9b59b6)
-    .setTitle('🐱 Siggy - Multiversal Cat Girl AI')
-    .setDescription('*A multi-dimensional feline entity descended to Earth as an anime girl*')
+    .setColor(0xf5b301)
+    .setTitle('Siggy')
     .addFields(
-      { name: '🔍 Info', value: '`/check` | `/research` | `/stats` | `/top` | `/ask-siggy`', inline: false },
-      { name: '💰 Crypto', value: '`/price` | `/trending` | `/chart`', inline: false },
-      { name: '🏆 Leaderboard', value: '`/leaderboard start` | `/leaderboard add` | `/leaderboard end`', inline: false },
-      { name: '🎮 Fun & Social', value: '`/hug` | `/slap` | `/pat` | `/highfive` | `/rate` | `/fact` | `/quote` | `/shuffle` | `/howgay` | `/simp`', inline: false },
-      { name: '🎲 Games', value: '`/flip` | `/roll` | `/choose` | `/avatar`', inline: false },
-      { name: '🐾 Siggy', value: '`/transform` — switch CAT/ANIME form\n`/relationship` — your bond, mood and message count\n`/mood` — post how you\'re feeling\n`/reset` — wipe your stored data', inline: false },
-      { name: '💬 Chat', value: '@Siggy <message> — I only reply when you mention me', inline: false },
-      { name: '🥚 Easter Eggs', value: 'Try: "purple", "summoner", "anime", "dekka"', inline: false },
-      { name: '⚡ Rate Limits', value: '3 commands per 5 seconds, plus a 3 second gap between commands', inline: false },
-      { name: '🔒 Your Data', value: 'I store our conversation so I can remember you. `/reset` erases it instantly.\n[Privacy Policy](https://siggy-bot.vercel.app/privacy) • [Terms](https://siggy-bot.vercel.app/terms)', inline: false },
+      { name: '🧾 Tagihan', value: '`/invoice-create` | `/bayar` | `/invoice-owe` | `/invoice-recap` | `/invoice-search` | `/invoice-analytics` | `/invoice-delete` | `/invoice-merge` | `/invoice-link` | `/payment-set` | `/invoice-refresh` | `/invoice-remind`', inline: false },
+      { name: '🐌 Lainnya', value: '`/mood` | `/koleksi` | `/help`', inline: false },
     )
-    .setFooter({ text: 'Built by Decka-tan • Ritual Soul Forge Quest' })
     .setTimestamp();
 
   await interaction.reply({ embeds: [embed], ephemeral: true });
-}
-
-function getMoodEmoji(mood) {
-  const emojis = {
-    HAPPY: '😊', SAD: '😢', SHOCK: '😲', SHY: '😳', ANGRY: '😠', DEFAULT: '😺'
-  };
-  return emojis[mood] || '😺';
 }
 
 // ============ REGISTER COMMANDS ============
@@ -1275,85 +224,7 @@ async function registerCommands() {
     return false;
   }
 
-  const commands = [
-    // ============================================================================
-    // CURRENT: String-based username input
-    // NEW (when ready): Replace with @user mention version (see handleCheck function)
-    // ============================================================================
-    {
-      name: 'check',
-      description: 'Analyze a Ritual contributor with AI',
-      options: [{
-        name: 'user',
-        description: 'Discord user to check',
-        type: 6, // USER - enables @mention with autocomplete
-        required: true,
-      }],
-    },
-    {
-      name: 'research',
-      description: 'Search the web with AI',
-      options: [{
-        name: 'query',
-        description: 'What to search for',
-        type: 3,
-        required: true,
-      }],
-    },
-    ...cryptoCommands, // Spread crypto commands here
-    ...leaderboardCommands, // Spread leaderboard commands here
-    {
-      name: 'ask-siggy',
-      description: 'Ask Siggy on-chain via Ritual LLM precompile (chain 1979)',
-      options: [{
-        name: 'prompt',
-        description: 'What do you want to ask Siggy?',
-        type: 3,
-        required: true,
-      }],
-    },
-    // Note: Invoice & payment commands are registered only to specific guilds (see below)
-    {
-      name: 'transform',
-      description: 'Switch between CAT and ANIME forms (auto-toggle if not specified)',
-      options: [{
-        name: 'form',
-        description: 'cat or anime (optional - auto-toggles if not specified)',
-        type: 3,
-        required: false,
-        choices: [
-          { name: 'cat', value: 'CAT' },
-          { name: 'anime', value: 'ANIME' },
-        ],
-      }],
-    },
-    { name: 'relationship', description: 'Check your current relationship status with Siggy' },
-    {
-      name: 'mood',
-      description: 'Share how you\'re feeling today',
-      options: [{
-        name: 'mood',
-        description: 'How are you feeling?',
-        type: 3,
-        required: true,
-        choices: [
-          { name: 'Great',   value: 'Great' },
-          { name: 'Good',    value: 'Good' },
-          { name: 'Normal',  value: 'Normal' },
-          { name: 'Bad',     value: 'Bad' },
-          { name: 'Awful',   value: 'Awful' },
-          { name: 'Umazing', value: 'Umazing' },
-          { name: 'Down',    value: 'Down' },
-          { name: 'Up',      value: 'Up' },
-        ],
-      }],
-    },
-    { name: 'reset', description: 'Reset conversation and relationship progress' },
-    { name: 'stats', description: 'Show global bot statistics' },
-    { name: 'top', description: 'Show top users by message count' },
-    { name: 'help', description: 'Show commands and features' },
-    ...utilityCommands,
-  ];
+  const commands = generalCommands;
 
   console.log(`   Total commands to register: ${commands.length}`);
 
@@ -1406,20 +277,14 @@ async function registerCommands() {
   }
 
   try {
-    // Guild commands for instant update (dev/main guild)
-    if (CONFIG.guildId) {
-      console.log(`📡 [DEBUG] Sending PUT request to Discord for Guild: ${CONFIG.guildId}...`);
-      const registrationPromise = rest.put(Routes.applicationGuildCommands(CONFIG.clientId, CONFIG.guildId), { body: commands });
-      const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Discord API Timeout')), 15000));
-      await Promise.race([registrationPromise, timeoutPromise]);
-      console.log('✅ Commands registered to guild (instant update!)');
-      console.log(`   Commands: ${commands.map(c => c.name).join(', ')}`);
+    // DISCORD_GUILD_ID used to get its own copy of every command. Wipe that copy so
+    // only the global set (and the invoice guilds below) remain.
+    if (CONFIG.guildId && !INVOICE_GUILD_IDS.includes(CONFIG.guildId)) {
+      await rest.put(Routes.applicationGuildCommands(CONFIG.clientId, CONFIG.guildId), { body: [] });
+      console.log(`🧹 Cleared guild-only commands in ${CONFIG.guildId}`);
     }
 
-    // ALWAYS refresh global commands too so old global defs get overwritten
-    // (otherwise stale entries like the old /mood linger and duplicate the new
-    // guild-registered version). Global propagation takes up to 1h but the new
-    // definition replaces the old one immediately at Discord's side.
+    // Global set replaces whatever was there before (removed commands disappear).
     try {
       console.log(`🌐 Refreshing ${commands.length} global commands (replaces stale defs)...`);
       await rest.put(Routes.applicationCommands(CONFIG.clientId), { body: commands });
@@ -1428,10 +293,8 @@ async function registerCommands() {
       console.error('❌ Global command refresh failed:', e.message);
     }
 
-    // Register invoice & payment commands to specific guilds only. For guilds
-    // in FULL_COMMAND_GUILD_IDS we ALSO push the main `commands` set so new/
-    // updated slash commands (e.g. /mood) take effect instantly, bypassing the
-    // ~1h global propagation.
+    // Invoice & payment commands go to specific guilds only. Guilds in
+    // FULL_COMMAND_GUILD_IDS also get the general set, so it updates instantly.
     const FULL_COMMAND_GUILD_IDS = new Set(['1455014277197860908']);
     console.log(`💰 Registering ${invoiceAndPaymentCommands.length} invoice/payment commands to ${INVOICE_GUILD_IDS.length} allowed guilds...`);
     for (const guildId of INVOICE_GUILD_IDS) {
@@ -1474,26 +337,6 @@ async function registerCommands() {
     }
     return false;
   }
-}
-
-// ============ RETENTION ============
-// Drop stored conversation messages older than CONVERSATION_RETENTION_DAYS.
-// cleanupOldMessages() existed in db.cjs but was never called, so history was
-// kept indefinitely (bounded only by the 50-message-per-user cap).
-const CONVERSATION_RETENTION_DAYS = Number(process.env.CONVERSATION_RETENTION_DAYS || 30);
-cron.schedule('30 3 * * *', () => {
-  try {
-    const removed = cleanupOldMessages(CONVERSATION_RETENTION_DAYS);
-    console.log(`[Retention] Removed ${removed} messages older than ${CONVERSATION_RETENTION_DAYS} days`);
-  } catch (err) {
-    console.error('[Retention] cleanup failed:', err.message);
-  }
-}, { timezone: 'Asia/Jakarta' });
-// Also run once at boot so a bot that restarts often still prunes.
-try {
-  cleanupOldMessages(CONVERSATION_RETENTION_DAYS);
-} catch (err) {
-  console.error('[Retention] initial cleanup failed:', err.message);
 }
 
 // ============ EVENTS ============
@@ -1638,7 +481,7 @@ client.once('ready', () => {
   const instanceId = process.env.RENDER_SERVICE_ID || process.env.RAILWAY_SERVICE_NAME || 'LOCAL-' + Math.random().toString(36).substr(2, 5);
   console.log(`✅ ${client.user.tag} is online! [Instance: ${instanceId}]`);
   console.log(`📊 Serving ${client.guilds.cache.size} servers`);
-  client.user.setActivity('/help | @Siggy to chat!', { type: 0 });
+  client.user.setActivity('/help', { type: 0 });
 });
 
 // ============ CONSOLIDATED INTERACTION HANDLER ============
@@ -1655,14 +498,6 @@ client.on('interactionCreate', async (interaction) => {
       const channelId = interaction.channelId;
       const guildId = interaction.guildId;
 
-      // Check if command is allowed in this channel
-      if (!isChannelAllowed(guildId, channelId)) {
-        return interaction.reply({
-          content: '❌ Bot commands are only allowed in specific channels.',
-          ephemeral: true
-        });
-      }
-
       // Check cooldown
       const remainingCooldown = checkCooldown(userId, commandName);
       if (remainingCooldown > 0) {
@@ -1674,50 +509,10 @@ client.on('interactionCreate', async (interaction) => {
       }
       updateCooldown(userId, commandName);
 
-      // Collect options for reload support
-      const options = {};
-      if (interaction.options) {
-        try {
-          const count = interaction.options.getInteger('count');
-          const user = interaction.options.getUser('user');
-          const target = interaction.options.getString('target');
-          const items = interaction.options.getString('items');
-          const choice = interaction.options.getString('choice');
-          const amount = interaction.options.getInteger('amount');
-          const title = interaction.options.getString('title');
-          const message = interaction.options.getString('message');
-
-          if (count !== null) options.count = count;
-          if (user) options.user = user;
-          if (target) options.target = target;
-          if (items) options.items = items;
-          if (choice) options.choice = choice;
-          if (amount !== null) options.amount = amount;
-          if (title) options.title = title;
-          if (message) options.message = message;
-        } catch (e) {}
-      }
-
       // Execute commands
       switch (commandName) {
-        case 'check': await handleCheck(interaction); break;
-        case 'research': await handleResearch(interaction); break;
-        case 'transform': await handleTransform(interaction); break;
-        case 'mood': await handleMoodPost(interaction); break;
-        case 'relationship': await handleMood(interaction); break;
-        case 'reset': await handleReset(interaction); break;
-        case 'stats': await handleStats(interaction); break;
-        case 'top': await handleTop(interaction); break;
         case 'help': await handleHelp(interaction); break;
-        case 'price': await handlePrice(interaction); break;
-        case 'trending': await handleTrending(interaction); break;
-        case 'chart': await handleChart(interaction); break;
-        case 'leaderboard':
-          const subcommand = interaction.options.getSubcommand();
-          if (subcommand === 'start') await handleLeaderboardStart(interaction);
-          else if (subcommand === 'add') await handleLeaderboardAdd(interaction);
-          else if (subcommand === 'end') await handleLeaderboardEnd(interaction);
-          break;
+        case 'mood': await handleMoodPost(interaction); break;
         case 'invoice-create': await handleInvoiceCreateSimple(interaction); break;
         case 'invoice-recap': await handleInvoiceRecap(interaction); break;
         case 'invoice-search': await handleInvoiceSearch(interaction); break;
@@ -1753,46 +548,10 @@ client.on('interactionCreate', async (interaction) => {
 
           await interaction.editReply(reportMsg);
           break;
-        case 'ask-siggy': await handleAskSiggy(interaction); break;
         case 'bayar': await handleBayar(interaction); break;
-        case 'avatar': await handleAvatar(interaction); break;
-        case 'choose': await handleChoose(interaction); break;
-        case 'flip':
-          setLastCommand(userId, 'flip', options);
-          await handleFlip(interaction);
-          break;
-        case 'roll':
-          setLastCommand(userId, 'roll', options);
-          await handleRoll(interaction);
-          break;
         case 'koleksi':
           await handleKoleksi(interaction);
           break;
-        case 'hug':
-          setLastCommand(userId, 'hug', options);
-          await handleHug(interaction);
-          break;
-        case 'slap':
-          setLastCommand(userId, 'slap', options);
-          await handleSlap(interaction);
-          break;
-        case 'pat':
-          setLastCommand(userId, 'pat', options);
-          await handlePat(interaction);
-          break;
-        case 'highfive':
-          setLastCommand(userId, 'highfive', options);
-          await handleHighfive(interaction);
-          break;
-        case 'fact':
-          setLastCommand(userId, 'fact', options);
-          await handleFact(interaction);
-          break;
-        case 'quote': await handleQuote(interaction); break;
-        case 'shuffle': await handleShuffle(interaction); break;
-        case 'rate': await handleRate(interaction); break;
-        case 'howgay': await handleHowGay(interaction); break;
-        case 'simp': await handleSimp(interaction); break;
       }
       return;
     }
@@ -1806,45 +565,6 @@ client.on('interactionCreate', async (interaction) => {
       // number here means the delay is upstream (gateway delivery or the REST
       // queue), not in the handler below.
       console.log(`[btn] ${customId} age=${Date.now() - interaction.createdTimestamp}ms ping=${Math.round(client.ws.ping)}ms`);
-
-      // Basic buttons
-      if (customId.startsWith('copy_')) {
-        const embed = interaction.message.embeds[0];
-        const content = embed ? embed.description : 'No content';
-        const title = embed ? embed.title : '';
-        return interaction.reply({
-          content: `📋 **Message copied!**\n\`\`\`\n${title ? title + '\n\n' : ''}${content.slice(0, 1900)}\n\`\`\``,
-          ephemeral: true,
-        });
-      }
-      
-      if (customId.startsWith('like_') || customId.startsWith('dislike_')) {
-        return interaction.reply({
-          content: customId.startsWith('like_') ? '👍 You liked this message!' : '👎 You disliked this message.',
-          ephemeral: true,
-        });
-      }
-
-      // Reload logic
-      if (customId.startsWith('reload_')) {
-        const lastCmd = getLastCommand(interaction.user.id);
-        if (!lastCmd) return interaction.reply({ content: '❌ No previous command to reload.', ephemeral: true });
-        
-        const { name } = lastCmd;
-        if (name === 'roll' || name === 'flip') {
-          await interaction.deferReply();
-          const { handleRoll, handleFlip } = require('./commands/utility.cjs');
-          if (name === 'roll') await handleRoll(interaction, { saveCommand: false });
-          else await handleFlip(interaction);
-        } else if (['hug', 'slap', 'pat', 'highfive', 'fact'].includes(name)) {
-          const { handleHug, handleSlap, handlePat, handleHighfive, handleFact } = require('./commands/fun.cjs');
-          const handlers = { hug: handleHug, slap: handleSlap, pat: handlePat, highfive: handleHighfive, fact: handleFact };
-          await handlers[name](interaction);
-        } else {
-          await interaction.reply({ content: `❌ Reload not supported for /${name}`, ephemeral: true });
-        }
-        return;
-      }
 
       // Invoice & Payment Buttons
       if (customId.startsWith('invoice_pay_') || customId.startsWith('inv_pay_')) return handleInvoiceButton(interaction, 'pay');
@@ -1922,9 +642,6 @@ client.on('interactionCreate', async (interaction) => {
     disarmGuard();
   }
 });
-
-// ============ MESSAGE HANDLING (@Mentions) ============
-// Conversation history lives in db.cjs (JSON store).
 
 // ============ THANKS AUTO-REPLY ============
 // Message Content is not granted, so Siggy can't read normal messages. Instead a
@@ -2112,9 +829,6 @@ client.on('messageCreate', async (message) => {
     return; // Don't process DMs further
   }
 
-  // Check if message is in allowed channel (per-server)
-  if (!isChannelAllowed(message.guildId, message.channelId)) return;
-
   // Only respond if @mentioned. ignoreEveryone: an @here/@everyone ping counts
   // as a mention of every member (Siggy included) by default, so announcements
   // were dragging the AI reply out on the whole channel.
@@ -2128,147 +842,6 @@ client.on('messageCreate', async (message) => {
     if (THANKS_PATTERN.test(text)) return replyKekKeong(message.channel, message.id, undefined, who);
   }
 
-  // Servers where AI chat replies are disabled (Siggy still runs slash commands
-  // / scheduled posts there, but won't auto-respond to mentions).
-  const AI_CHAT_DISABLED_GUILDS = new Set(['1455014277197860908']);
-  if (AI_CHAT_DISABLED_GUILDS.has(message.guildId)) return;
-
-  // Remove @Siggy from message
-  const cleanMessage = message.content
-    .replace(/<@!?(\d+)>/, '')
-    .trim();
-
-  if (!cleanMessage) {
-    return message.reply('Nya? You called me? *tilts head* 🐱');
-  }
-
-  // Get user state and history from database
-  const userId = message.author.id;
-  const state = getUserState(userId, message.guildId);
-  state.userName = message.author.username; // Update username
-  saveUserState(state);
-  const history = getConversationHistory(userId, 10);
-  const isFirstMessage = history.length === 0;
-
-  // Check for easter eggs
-  const easterEgg = checkEasterEggs(cleanMessage);
-
-  // Update form if easter egg suggests it
-  if (easterEgg.triggered && easterEgg.formHint) {
-    state.form = easterEgg.formHint;
-  }
-
-  try {
-    // Defer reply (API calls can be slow)
-    await message.channel.sendTyping();
-
-    // Build request with all params from website
-    const requestBody = {
-      message: cleanMessage,
-      conversationHistory: history,
-      userId,
-      isFirstMessage,
-      userName: message.author.username,
-      currentForm: state.form,
-      relationshipScore: state.relationshipScore,
-    };
-
-    const response = await fetch(`${CONFIG.apiBaseUrl}/api/chat`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(requestBody),
-    });
-
-    if (!response.ok) {
-      throw new Error(`API ${response.status}: ${response.statusText}`);
-    }
-
-    const data = await response.json();
-    let botResponse = data.response || data.message || 'Nya? Something went wrong...';
-
-    // If easter egg has hardcoded response, use that instead
-    if (easterEgg.triggered && easterEgg.response) {
-      botResponse = easterEgg.response;
-    }
-
-    // Extract mood from API response
-    const moodMatch = botResponse.match(/\[MOOD:(\w+)\]\s*/i);
-    let mood = state.mood;
-
-    if (moodMatch) {
-      mood = moodMatch[1].toUpperCase();
-    } else if (easterEgg.triggered && easterEgg.moodOverride) {
-      mood = easterEgg.moodOverride;
-    } else if (data.currentMood) {
-      mood = data.currentMood.toUpperCase();
-    }
-
-    // Clean the response
-    let cleanResponse = botResponse.replace(/\[MOOD:[^\]]+\]\s*/gi, '').trim();
-
-    // Format italic actions to be on their own line
-    // If *action* is not followed by a newline, add one
-    cleanResponse = cleanResponse.replace(/\*([^*]+)\*([^\n])/g, '*$1*\n$2');
-
-    // Update user state from API (mood updated, count already tracked)
-    state.mood = mood;
-    if (data.relationshipScore) {
-      state.relationshipScore = data.relationshipScore;
-    }
-    saveUserState(state);
-
-    // Save for reload functionality
-    setLastCommand(message.author.id, 'chat', { message: cleanMessage });
-
-    // Get sprite and color for mood
-    const spriteUrl = SPRITES[state.form][mood] || SPRITES[state.form].DEFAULT;
-    const embedColor = MOOD_COLORS[mood] || MOOD_COLORS.DEFAULT;
-    const moodEmoji = getMoodEmoji(mood);
-    const relationshipLevel = getRelationshipLevel(state.relationshipScore);
-
-    // Create embed with reaction buttons
-    const embed = new EmbedBuilder()
-      .setColor(embedColor)
-      .setAuthor({ name: `Siggy (${state.form})`, iconURL: SPRITES.CAT.DEFAULT })
-      .setDescription(cleanResponse)
-      .setThumbnail(spriteUrl)
-      .setFooter({
-        text: `Multiversal Cat Girl AI • Mood: ${mood} ${moodEmoji} • bond: ${relationshipLevel}`
-      })
-      .setTimestamp();
-
-    // Add action buttons (improved with labels + better emojis)
-    const row = new ActionRowBuilder()
-      .addComponents(
-        new ButtonBuilder()
-          .setCustomId(`like_${message.id}`)
-          .setLabel('Like')
-          .setEmoji('✅')
-          .setStyle(ButtonStyle.Success),
-        new ButtonBuilder()
-          .setCustomId(`dislike_${message.id}`)
-          .setLabel('Dislike')
-          .setEmoji('❌')
-          .setStyle(ButtonStyle.Danger),
-        new ButtonBuilder()
-          .setCustomId(`reload_${message.id}`)
-          .setLabel('Reload')
-          .setEmoji('🔄')
-          .setStyle(ButtonStyle.Primary)
-      );
-
-    await message.reply({ embeds: [embed], components: [row] });
-
-    // Save conversation to database
-    addConversationMessage(userId, 'user', cleanMessage);
-    addConversationMessage(userId, 'assistant', cleanResponse);
-
-  } catch (error) {
-    console.error('Chat error:', error);
-    await message.reply(`*flicks tail nervously* 😿 My cosmic connection glitched! Error: ${error.message}`);
-  }
 });
 
 // ============ HEALTHCHECK SERVER (for Railway) ============
@@ -2553,4 +1126,4 @@ registerCommands().then((success) => {
   process.exit(1);
 });
 
-module.exports = { client, setLastCommand, getLastCommand };
+module.exports = { client };
