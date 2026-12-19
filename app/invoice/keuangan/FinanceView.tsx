@@ -175,6 +175,8 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   const byCat = groupSum(monthTx, t => t.category || UNCAT, t => t.amount);
   const ownByCat = new Map(groupSum(monthTx, t => t.category || UNCAT, ownOf).map(c => [c.k, c.v]));
   const friendsOut = sum(monthTx, t => t.friends?.friends ?? 0);
+  // The Budget tab is about his own money: friends' shares stay out of the donut and the tiles' main number.
+  const ownCats = byCat.map(c => ({ ...c, own: ownByCat.get(c.k) ?? c.v })).sort((a, b) => b.own - a.own);
   const inBy = st ? groupSum(stIn, r => r.party, r => r.amount) : groupSum(billPeople.filter(p => p.paid), p => p.name, p => p.amount);
 
   const total = mode === 'keluar' ? outSum : inShown;
@@ -407,10 +409,10 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                 </div>
                 {byCat.length === 0 ? <Empty>Belum ada transaksi bulan ini.</Empty> : (
                   <>
-                    <Donut parts={byCat.map(c => ({ label: c.k, value: c.v, color: catColor(c.k) }))} total={emailOut} />
+                    <Donut parts={ownCats.filter(c => c.own > 0).map(c => ({ label: c.k, value: c.own, color: catColor(c.k) }))} total={emailOut - friendsOut} note={friendsOut > 0 ? `di luar ${rp(friendsOut)} talangin temen` : undefined} />
                     <div className="mt-4 grid grid-cols-2 gap-2.5">
-                      {byCat.map(c => (
-                        <CategoryTile key={c.k} name={c.k} count={c.n} value={c.v} own={ownByCat.get(c.k)} color={catColor(c.k)} budget={budgets[c.k]} active={mode === 'keluar' && catFilter === c.k} onClick={() => pickFilter(c.k, 'keluar')} />
+                      {ownCats.map(c => (
+                        <CategoryTile key={c.k} name={c.k} count={c.n} value={c.v} own={c.own} color={catColor(c.k)} budget={budgets[c.k]} active={mode === 'keluar' && catFilter === c.k} onClick={() => pickFilter(c.k, 'keluar')} />
                       ))}
                     </div>
                   </>
@@ -797,7 +799,7 @@ function BarChart({ chart, mode, month, onPick }: { chart: { k: string; in: numb
   );
 }
 
-function Donut({ parts, total }: { parts: { label: string; value: number; color: string }[]; total: number }) {
+function Donut({ parts, total, note }: { parts: { label: string; value: number; color: string }[]; total: number; note?: string }) {
   const R = 52;
   const C = 2 * Math.PI * R;
   const gap = parts.length > 1 ? 2 : 0;
@@ -817,8 +819,9 @@ function Donut({ parts, total }: { parts: { label: string; value: number; color:
         })}
       </svg>
       <div className="min-w-0">
-        <p className="text-[11px] text-[#B8B19D]">Total myBCA</p>
+        <p className="text-[11px] text-[#B8B19D]">{note ? 'Pengeluaran lu sendiri' : 'Total myBCA'}</p>
         <p className="fin-num text-xl font-semibold">{rp(total)}</p>
+        {note && <p className="fin-num text-[11px] text-[#FFB86B]">{note}</p>}
         <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
           {parts.slice(0, 6).map(p => (
             <li key={p.label} className="flex min-w-0 items-center gap-1.5 text-[11px] text-[#B8B19D]">
@@ -841,8 +844,8 @@ function CategoryTile({ name, count, value, own, color, budget, active, onClick 
         <i className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
         <span className={`truncate text-xs ${name === UNCAT ? 'text-[#8A836F]' : 'text-[#D9D3C1]'}`}>{name}</span>
       </div>
-      <p className="fin-num mt-2 truncate text-lg font-semibold">{rp(value)}</p>
-      {mine < value && <p className="fin-num truncate text-[11px] text-[#B8B19D]">lu sendiri {rp(mine)}</p>}
+      <p className="fin-num mt-2 truncate text-lg font-semibold">{rp(mine)}</p>
+      {mine < value && <p className="fin-num truncate text-[11px] text-[#FFB86B]">+ {rp(value - mine)} talangan</p>}
       <p className="text-[11px] text-[#8A836F]">{count} transaksi{budget ? ` · ${Math.round((mine / budget) * 100)}% budget` : ''}</p>
       {budget ? <Meter value={mine} max={budget} color={color} className="mt-2" /> : null}
     </button>

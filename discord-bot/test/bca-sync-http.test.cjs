@@ -193,3 +193,29 @@ test('friendsShares: a Siggy bill lands on a food debit that day, never on other
   assert.equal(own.get('Makan'), 15000);
   assert.equal(fin.monthCategorySpend(day.slice(0, 7)).get('Makan'), 177000);
 });
+
+test('friendsShares: one bill paid in several goes', () => {
+  const day = today();
+  const at = wibAt(day, 13);
+  const row = (id, amount, category = 'Makan') => ({ id, at, type: 'QRIS', payee: id, amount, ok: true, category });
+  const bill = (id, total, share) => ({ id, at: wibAt(day, 0), title: id, total, people: [{ name: 'Alice', amount: share, paid: false, idx: 0 }] });
+  const run = (txs, bills) => { fin._updateLedger((l) => { l.txs = txs; }); return fin.friendsShares(fin.loadLedger(), bills); };
+
+  // 192k bill = 153k + 39k, friends owe 174k: no single debit has room, the pair does
+  let sh = run([row('a', 153000), row('b', 39000), row('c', 60000)], [bill('b1', 192000, 174000)]);
+  assert.equal(sh.get('a').friends + sh.get('b').friends, 174000);
+  assert.equal(sh.has('c'), false);
+
+  // the exact pair wins even when a bigger bill could squeeze into one of its debits
+  sh = run([row('a', 96000), row('b', 20000, 'Jajan & Kopi'), row('c', 105000)], [bill('b1', 116000, 100000), bill('b2', 105000, 92000)]);
+  assert.equal(sh.get('a').friends + (sh.get('b')?.friends || 0), 100000);
+  assert.equal(sh.get('c').friends, 92000);
+
+  // no exact total: spread over the day's food, never past what was paid
+  sh = run([row('a', 70000), row('b', 50000)], [bill('b1', 130000, 110000)]);
+  assert.deepEqual([sh.get('a').friends, sh.get('b').friends], [70000, 40000]);
+
+  // not enough food spending that day: paid some other way, nothing is deducted
+  sh = run([row('a', 70000), row('b', 20000), row('x', 500000, 'Belanja')], [bill('b1', 130000, 110000)]);
+  assert.equal(sh.size, 0);
+});

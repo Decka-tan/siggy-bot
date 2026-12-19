@@ -1147,7 +1147,7 @@ function siggyBills() {
         .map((p, idx) => ({ p, idx }))
         .filter(({ p }) => String(p.userId || '') !== owner)
         .map(({ p, idx }) => ({ name: p.username, amount: Number(p.amount) || 0, paid: !!p.paid, idx }));
-      return { id: i.id, at, title: i.title || '(tanpa judul)', people };
+      return { id: i.id, at, title: i.title || '(tanpa judul)', people, total: Number(i.totalAmount) || 0 };
     })
     .filter((b) => b.people.length);
 }
@@ -1282,32 +1282,82 @@ function spendRows(ledger = loadLedger()) {
   ];
 }
 
+/** Smallest set of 1..max rows whose amounts add up to total, or null. */
+function exactRows(rows, total, max) {
+  const walk = (from, left, need) => {
+    for (let i = from; i < rows.length; i++) {
+      const rest = left - rows[i].amount;
+      if (need === 1) { if (rest === 0) return [rows[i]]; continue; }
+      if (rest <= 0) continue;
+      const tail = walk(i + 1, rest, need - 1);
+      if (tail) return [rows[i], ...tail];
+    }
+    return null;
+  };
+  for (let n = 1; n <= max; n++) { const hit = walk(0, total, n); if (hit) return hit; }
+  return null;
+}
+
 /**
- * Which payments were the owner paying for friends: each Siggy bill he made
- * (friends' shares only) is pinned to one debit on the bill's date or the day
- * before that still has room for it, among Makan / Jajan & Kopi debits: same
- * day first, then Makan, then the smallest leftover. A bill with no such debit (cash, another
- * account) is left out, so it never lowers spending that BCA did not show.
+ * Which payments were the owner paying for friends: each Siggy bill he made is
+ * pinned to Makan / Jajan & Kopi debits on the bill's date or the day before,
+ * and friends' shares come off those debits. One bill is often paid in two or
+ * three goes (food here, drinks there), so in order:
+ *   1. debits that add up to exactly the bill's total (his own share included),
+ *   2. one debit with room for the friends' part (same day, then Makan, then smallest leftover),
+ *   3. the friends' part spread over several debits, same day first.
+ * A bill that still has no room (cash, another account) is left out, so it
+ * never lowers spending that BCA did not show.
  * Returns Map debitId -> { friends, bills: [{ id, title, amount }] }.
  */
 function friendsShares(ledger = loadLedger(), bills = siggyBills()) {
-  const rows = spendRows(ledger).map((r) => ({ ...r, day: wibDayOf(r.at), left: r.amount }));
+  // Patungan is food: only Makan / Jajan & Kopi debits can carry it (an uncategorised
+  // debit can be an ATM pull or card payment, which would swallow any bill).
+  const rows = spendRows(ledger).filter((r) => FOOD_FIRST.includes(r.category)).map((r) => ({ ...r, day: wibDayOf(r.at), left: r.amount }));
   const out = new Map();
+  const near = (day) => {
+    const prev = wibDayOf(dayStart(day) - DAY_MS);
+    const rank = (r) => [r.day === day ? 0 : 1, FOOD_FIRST.indexOf(r.category)];
+    return rows.filter((r) => r.day === day || r.day === prev)
+      .sort((x, y) => { const a = rank(x); const c = rank(y); return a[0] - c[0] || a[1] - c[1] || y.amount - x.amount; });
+  };
+  const pin = (b, share, onto) => {
+    let rest = share;
+    for (const r of onto) {
+      const part = Math.min(rest, r.left);
+      if (part <= 0) continue;
+      r.left -= part; rest -= part;
+      const o = out.get(r.id) || { friends: 0, bills: [] };
+      o.friends += part; o.bills.push({ id: b.id, title: b.title, amount: part });
+      out.set(r.id, o);
+    }
+  };
   const list = bills.map((b) => ({ b, share: b.people.reduce((n, p) => n + p.amount, 0), day: wibDayOf(b.at) }))
     .filter((x) => x.share > 0).sort((a, b) => b.share - a.share);
-  for (const { b, share, day } of list) {
-    const prev = wibDayOf(dayStart(day) - DAY_MS);
-    // Patungan is food: only Makan / Jajan & Kopi debits can carry it (an uncategorised
-    // debit can be an ATM pull or card payment, which would swallow any bill).
-    const fits = rows.filter((r) => (r.day === day || r.day === prev) && r.left >= share && FOOD_FIRST.includes(r.category));
-    if (!fits.length) continue;
+
+  // Exact totals first, for every bill, fewest debits first, so a loose match cannot take a debit that belongs to another bill.
+  let open = list;
+  for (const max of [1, 2, 3]) {
+    open = open.filter(({ b, share, day }) => {
+      if (!(b.total >= share)) return true;
+      const free = near(day).filter((r) => r.left === r.amount);
+      const hit = exactRows(free.filter((r) => r.day === day), b.total, max) || (max < 3 ? exactRows(free, b.total, max) : null);
+      if (!hit) return true;
+      pin(b, share, hit);
+      return false;
+    });
+  }
+  open = open.filter(({ b, share, day }) => {
+    const fits = near(day).filter((r) => r.left >= share);
+    if (!fits.length) return true;
     const rank = (r) => [r.day === day ? 0 : 1, FOOD_FIRST.indexOf(r.category), r.left - share];
-    fits.sort((x, y) => { const a = rank(x), c = rank(y); return a[0] - c[0] || a[1] - c[1] || a[2] - c[2]; });
-    const r = fits[0];
-    r.left -= share;
-    const o = out.get(r.id) || { friends: 0, bills: [] };
-    o.friends += share; o.bills.push({ id: b.id, title: b.title, amount: share });
-    out.set(r.id, o);
+    fits.sort((x, y) => { const a = rank(x); const c = rank(y); return a[0] - c[0] || a[1] - c[1] || a[2] - c[2]; });
+    pin(b, share, [fits[0]]);
+    return false;
+  });
+  for (const { b, share, day } of open) {
+    const around = near(day);
+    if (around.reduce((n, r) => n + r.left, 0) >= share) pin(b, share, around);
   }
   return out;
 }
