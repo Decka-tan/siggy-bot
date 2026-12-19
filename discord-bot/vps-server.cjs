@@ -2305,6 +2305,11 @@ const bcaSyncHandler = bcaSync.createHandler({
     const owner = await client.users.fetch(process.env.BCA_OWNER_ID);
     await owner.send(typeof msg === 'string' ? { content: msg, allowedMentions: { parse: [] } } : msg);
   },
+  // "N transaksi baru" digest after each sync that adds rows. BCA_LIVE_DIGEST=0 turns it off.
+  notifyNewRows: process.env.BCA_LIVE_DIGEST === '0' ? null : async (text) => {
+    const owner = await client.users.fetch(process.env.BCA_OWNER_ID);
+    await owner.send({ content: text, allowedMentions: { parse: [] } });
+  },
   // Lets a single sure match be settled without a click (lib/bca-suggest.cjs autoSettle).
   guildOf: (guildId) => client.guilds.cache.get(guildId),
 });
@@ -2472,6 +2477,23 @@ const server = http.createServer((req, res) => {
       if (!bcaFinance.isOwner(u.searchParams.get('viewer'))) return reply(403, { error: 'forbidden' });
       try { return reply(200, bcaFinance.webData()); }
       catch (e) { console.error('[finance-web] data failed:', e.message); return reply(500, { error: 'internal' }); }
+    }
+    if (u.pathname === '/api/finance/budget' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; if (body.length > MAX_BODY_BYTES) req.destroy(); });
+      req.on('end', () => {
+        try {
+          const { viewer, category, amount } = JSON.parse(body || '{}');
+          if (!bcaFinance.isOwner(viewer)) return reply(403, { error: 'forbidden' });
+          if (typeof category !== 'string' || !category.trim() || category.length > 60 || (amount != null && typeof amount !== 'number')) return reply(400, { error: 'bad request' });
+          const r = bcaFinance.setBudget(category, amount);
+          return r ? reply(200, r) : reply(400, { error: 'bad request' });
+        } catch (e) {
+          console.error('[finance-web] budget failed:', e.message);
+          return reply(400, { error: 'bad request' });
+        }
+      });
+      return;
     }
     if (u.pathname === '/api/finance/category' && req.method === 'POST') {
       let body = '';

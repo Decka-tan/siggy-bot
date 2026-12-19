@@ -337,6 +337,33 @@ function txLine(t) {
   return `💸 **-${rp(t.amount)}** → ${t.payee} (${t.type}) · ${time}${rem}${cat}${fail}`;
 }
 
+/**
+ * One DM listing the rows a live sync just added (newest first, max 10).
+ * Skips outgoing rows the myBCA email already DM'd (same amount, within a day)
+ * and credits that already got a bill-match DM. Returns null when nothing is left.
+ */
+function liveDigest(added, { skip = new Set(), nowMs = Date.now(), webUrl = 'https://invoice.decka.my.id/invoice/keuangan' } = {}) {
+  const emailed = (loadLedger().txs || []).filter((t) => t.notified);
+  const fromEmail = (r) => r.dir === 'out' && emailed.some((t) => Math.abs(Number(t.amount) - r.amount) < 1
+    && Math.abs((Number(t.at) || 0) - (r.at || dayStart(r.day))) <= DAY_MS * 1.5);
+  const rows = (added || []).filter((r) => !skip.has(r) && !fromEmail(r))
+    .sort((a, b) => (b.at || 0) - (a.at || 0) || (b.seenAt || 0) - (a.seenAt || 0));
+  if (!rows.length) return null;
+  const line = (r) => {
+    const who = r.party || r.label || (r.desc ? r.desc.slice(0, 40) : 'tanpa keterangan');
+    const tag = r.category ? ` · 🏷️ ${r.category}` : '';
+    const when = r.pending ? 'pending' : wib(r.at || dayStart(r.day), { day: 'numeric', month: 'short' });
+    return `${r.dir === 'in' ? '🟢 **+' : '🔴 **-'}${rp(r.amount)}** · ${who} · ${when}${tag}`;
+  };
+  const shown = rows.slice(0, 10).map(line);
+  const more = rows.length > 10 ? `\n…dan ${rows.length - 10} lagi` : '';
+  const inSum = rows.filter((r) => r.dir === 'in').reduce((n, r) => n + r.amount, 0);
+  const outSum = rows.filter((r) => r.dir === 'out').reduce((n, r) => n + r.amount, 0);
+  const sums = [inSum ? `masuk ${rp(inSum)}` : '', outSum ? `keluar ${rp(outSum)}` : ''].filter(Boolean).join(' · ');
+  const warn = budgetWarnings(nowMs).join('\n');
+  return `🏦 **${rows.length} transaksi baru di BCA** (${sums})\n${shown.join('\n')}${more}${warn ? `\n\n${warn}` : ''}\n-# [Buka keuangan](<${webUrl}>)`;
+}
+
 /** Sync, then DM each new row to the owner. Safe to call on a timer. */
 async function pollAndNotify(client) {
   if (!enabled()) return;
@@ -1213,8 +1240,51 @@ function webData() {
     statements: Object.fromEntries(Object.entries(ledger.statements || {}).map(([k, s]) => [k, { summary: s.summary, rows: s.rows }])),
     live: liveView(ledger).map(({ id, at, dir, amount, desc, party, label, pending, inStatement, dupEmail, category, categorySource }) => ({ id, at, dir, amount, desc: desc || '', party, label: label || null, pending: !!pending, inStatement, dupEmail: dupEmail || null, category: category || null, categorySource: categorySource || null })),
     lastLiveSync: ledger.lastLiveSync || null,
+    budgets: ledger.budgets || {},
     liveSync: require('./bca-sync.cjs').status(),
   };
+}
+
+// ============ BUDGET ============
+
+const BUDGET_MAX = 1e11;
+const wibMonth = (ms) => new Date(Number(ms) + 7 * 3600e3).toISOString().slice(0, 7);
+
+/** Owner's monthly budget per category. amount null/0 removes it. Returns the whole map. */
+function setBudget(raw, amount) {
+  return updateLedger((ledger) => {
+    const c = cat.canonicalCategory(raw, cat.knownCategories(ledger));
+    if (!c) return null;
+    const n = Math.round(Number(amount));
+    const budgets = { ...(ledger.budgets || {}) };
+    if (!Number.isFinite(n) || n <= 0) delete budgets[c];
+    else budgets[c] = Math.min(n, BUDGET_MAX);
+    ledger.budgets = budgets;
+    return { budgets };
+  });
+}
+
+/**
+ * Money out per category in one WIB month, counted the way the web page does:
+ * myBCA email rows plus live debits the email never showed.
+ */
+function monthCategorySpend(month, ledger = loadLedger()) {
+  const out = new Map();
+  const add = (c, n) => out.set(c || null, (out.get(c || null) || 0) + n);
+  for (const t of ledger.txs) if (t.ok && wibMonth(t.at) === month) add(t.category, t.amount);
+  for (const r of liveView(ledger)) if (r.dir === 'out' && !r.dupEmail && !r.inStatement && wibMonth(r.at) === month) add(r.category, r.amount);
+  return out;
+}
+
+/** Budget lines worth a DM: categories at 80%+ of their budget this month. */
+function budgetWarnings(nowMs = Date.now(), ledger = loadLedger()) {
+  const budgets = ledger.budgets || {};
+  const spend = monthCategorySpend(wibMonth(nowMs), ledger);
+  return Object.entries(budgets)
+    .map(([c, b]) => ({ c, b, v: spend.get(c) || 0 }))
+    .filter((x) => x.b > 0 && x.v / x.b >= 0.8)
+    .sort((a, b) => b.v / b.b - a.v / a.b)
+    .map((x) => `${x.v > x.b ? '🚨' : '⚠️'} ${x.c}: ${rp(x.v)} dari budget ${rp(x.b)} (${Math.round((x.v / x.b) * 100)}%)`);
 }
 
 const isOwner = (id) => enabled() && String(id || '') === String(env().ownerId);
@@ -1239,7 +1309,7 @@ async function sendMonthlyRecap(client) {
 module.exports = {
   enabled, sync, pollAndNotify, handleOwnerDM, sendDailyRecap, sendMonthlyRecap,
   recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner, estimateBalance, incomeCommand,
-  ingestLiveStatement, recordLiveSyncStatus, liveView, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
+  ingestLiveStatement, recordLiveSyncStatus, liveView, liveDigest, setBudget, budgetWarnings, monthCategorySpend, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
   parseLiveStatement, liveDay, partyFrom, partyFromTrailer,
   backfillCategories, scheduleAiCategories, rememberPayer, canonicalName,
   // exported for tests

@@ -16,14 +16,15 @@ function start(opts = {}) {
   const queue = createSyncQueue({ debounceMs: 0, cooldownMs: 0 });
   let clock = opts.clock || null;
   const finance = { ...fin, suggestBillMatches: (c, _b, o) => fin.suggestBillMatches(c, BILLS, o) };
-  const handle = createHandler({ finance, queue, notifyOwner: async (t) => { dms.push(t); }, now: () => (clock ? clock.t : Date.now()) });
+  const digests = [];
+  const handle = createHandler({ finance, queue, notifyOwner: async (t) => { dms.push(t); }, ...(opts.digest ? { notifyNewRows: async (t) => { digests.push(t); } } : {}), now: () => (clock ? clock.t : Date.now()) });
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://local');
     if (!handle(req, res, u)) { res.writeHead(404); res.end(); }
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
     const base = `http://127.0.0.1:${server.address().port}`;
-    resolve({ base, dms, queue, close: () => new Promise((r) => server.close(r)) });
+    resolve({ base, dms, digests, queue, close: () => new Promise((r) => server.close(r)) });
   }));
 }
 
@@ -111,5 +112,58 @@ test('sync-statement: oversized body is refused', async () => {
     const big = JSON.stringify({ status: 'ok', pad: 'x'.repeat(600 * 1024) });
     const r = await post(s.base, '/api/finance/sync-statement', big).catch(() => ({ status: 413 }));
     assert.equal(r.status, 413);
+  } finally { await s.close(); }
+});
+
+
+test('sync-statement: digest DM lists new rows once, skips credits that got a bill DM', async () => {
+  const s = await start({ digest: true });
+  try {
+    const [, m, d] = today().split('-');
+    const tx = [
+      { date: `${d}/${m}`, type: 'C', amount: '45,000.00', name: 'ALICE CONTOH' },
+      { date: `${d}/${m}`, type: 'C', amount: '250,000.00', name: 'BOB CONTOH' },
+      { date: `${d}/${m}`, type: 'D', amount: '32,500.00', name: 'KEDAI CONTOH' },
+    ];
+    const body = { status: 'ok', end: today(), account4: '0000', statement: { transactions: tx } };
+    const j = await (await post(s.base, '/api/finance/sync-statement', body)).json();
+    assert.equal(j.added, 3);
+    assert.equal(s.dms.length, 1); // Alice: bill suggestion
+    assert.equal(s.digests.length, 1);
+    const text = s.digests[0];
+    assert.match(text, /2 transaksi baru/);
+    assert.match(text, /\+Rp250\.000.*BOB CONTOH/);
+    assert.match(text, /-Rp32\.500.*KEDAI CONTOH/);
+    assert.doesNotMatch(text, /ALICE/);
+    assert.match(text, /masuk Rp250\.000 · keluar Rp32\.500/);
+    await post(s.base, '/api/finance/sync-statement', body);
+    assert.equal(s.digests.length, 1); // nothing new, no second digest
+  } finally { await s.close(); }
+});
+
+test('liveDigest: caps the list at 10 lines', () => {
+  const rows = Array.from({ length: 13 }, (_, i) => ({ dir: 'out', amount: 1000 + i, day: today(), party: `TOKO ${i}` }));
+  const text = fin.liveDigest(rows);
+  assert.match(text, /13 transaksi baru/);
+  assert.equal((text.match(/TOKO/g) || []).length, 10);
+  assert.match(text, /dan 3 lagi/);
+});
+
+test('budget: setBudget stores per category, digest warns at 80%+, null removes it', async () => {
+  const r = fin.setBudget('makan', 50000);
+  assert.deepEqual(r.budgets, { Makan: 50000 });
+  const s = await start({ digest: true });
+  try {
+    const [, m, d] = today().split('-');
+    const tx = [{ date: `${d}/${m}`, type: 'D', amount: '45,000.00', name: 'KEDAI CONTOH' }];
+    await post(s.base, '/api/finance/sync-statement', { status: 'ok', end: today(), account4: '0000', statement: { transactions: tx } });
+    // The row only counts once it is in Makan.
+    const row = fin.loadLedger().live.rows[0];
+    fin.setCategory(row.id, 'Makan');
+    assert.deepEqual(fin.budgetWarnings(Date.now()), ['⚠️ Makan: Rp45.000 dari budget Rp50.000 (90%)']);
+    fin.setBudget('Makan', 40000);
+    assert.match(fin.budgetWarnings(Date.now())[0], /^🚨 Makan: Rp45\.000 dari budget Rp40\.000 \(113%\)$/);
+    assert.deepEqual(fin.setBudget('Makan', null).budgets, {});
+    assert.deepEqual(fin.budgetWarnings(Date.now()), []);
   } finally { await s.close(); }
 });

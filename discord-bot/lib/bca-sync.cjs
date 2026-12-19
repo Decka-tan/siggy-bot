@@ -141,7 +141,7 @@ function readJson(req, limit) {
 
 /**
  * Handle /api/finance/sync-*. Returns false when the path is not one of ours.
- * deps: { finance (bca-finance.cjs), notifyOwner(text) -> Promise, queue?, now? }
+ * deps: { finance (bca-finance.cjs), notifyOwner(text) -> Promise, notifyNewRows?(text), queue?, now? }
  */
 function createHandler(deps) {
   const q = deps.queue || queue;
@@ -242,6 +242,12 @@ function createHandler(deps) {
             ? await suggest.autoSettle({ ...suggest.defaultDeps(), ...(deps.settleDeps || {}), finance }, s, now(), deps.guildOf)
             : suggest.suggestionMessage(finance, s, now());
           await deps.notifyOwner(msg).catch((e) => console.error('[BCA sync] suggestion DM failed:', e.message));
+        }
+        // Digest of everything new (optional dep: tests and other callers stay silent).
+        if (deps.notifyNewRows && result.added.length) {
+          const covered = new Set(suggestions.map((s) => s.credit));
+          const digest = finance.liveDigest(result.added, { skip: covered, nowMs: now() });
+          if (digest) await deps.notifyNewRows(digest).catch((e) => console.error('[BCA sync] digest DM failed:', e.message));
         }
         console.log(`[BCA sync] ${result.added.length} new of ${result.total} rows${result.invalid ? `, ${result.invalid} unreadable` : ''}`);
         return reply(200, { ok: true, added: result.added.length, total: result.total, invalid: result.invalid, has_balance: !!result.hasBalance, suggestions: suggestions.length });

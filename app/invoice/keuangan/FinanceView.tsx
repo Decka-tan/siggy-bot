@@ -112,6 +112,8 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [allBills, setAllBills] = useState(false);
+  const [budgets, setBudgets] = useState<Record<string, number>>(() => data.budgets ?? {});
+  const [budgetFor, setBudgetFor] = useState<string | null>(null);
   const listRef = useRef<HTMLElement>(null);
 
   const st = statements[month] ?? liveByMonth[month];
@@ -135,6 +137,8 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   const byCat = groupSum(monthTx, t => t.category || UNCAT, t => t.amount);
   const inBy = st ? groupSum(stIn, r => r.party, r => r.amount) : groupSum(billPeople.filter(p => p.paid), p => p.name, p => p.amount);
 
+  const total = mode === 'keluar' ? outSum : inShown;
+
   // Last 12 months for the chart, in the current direction.
   const chart = months.slice(-12).map(k => {
     const s = statements[k] ?? liveByMonth[k];
@@ -142,6 +146,57 @@ export default function FinanceView({ data }: { data: FinanceData }) {
     const bIn = sum(bills.filter(b => monthOf(b.at) === k).flatMap(b => b.people).filter(p => p.paid), p => p.amount);
     return { k, in: s ? s.summary.inSum : bIn, out: s ? Math.max(s.summary.outSum, eOut) : eOut, full: !!statements[k] };
   });
+
+  // Previous month, for the "vs bulan lalu" chip and the trend lines.
+  const prevKey = (() => { const [y, m] = month.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; })();
+  const prevChart = chart.find(c => c.k === prevKey);
+  const prevTotal = prevChart ? (mode === 'keluar' ? prevChart.out : prevChart.in) : 0;
+  // A running month against a whole one says nothing; the trend card compares same-day instead.
+  const delta = month !== monthOf(Date.now()) && prevTotal > 0 && total ? (total - prevTotal) / prevTotal : null;
+
+  // Daily cumulative spend (myBCA rows, same set as the categories) for this month and the one before.
+  const trend = useMemo(() => {
+    const daysIn = (k: string) => new Date(Date.UTC(Number(k.slice(0, 4)), Number(k.slice(5, 7)), 0)).getUTCDate();
+    const cumul = (k: string) => {
+      const per = new Array(daysIn(k)).fill(0);
+      for (const t of txs) if (t.ok && monthOf(t.at) === k) per[new Date(t.at + WIB).getUTCDate() - 1] += t.amount;
+      let run = 0;
+      return per.map(v => (run += v));
+    };
+    const cur = cumul(month);
+    const prev = cumul(prevKey);
+    const nowKey = monthOf(Date.now());
+    const today = month === nowKey ? new Date(Date.now() + WIB).getUTCDate() : month < nowKey ? cur.length : 0;
+    const spent = today ? cur[today - 1] : 0;
+    const avg = today ? spent / today : 0;
+    const prevSameDay = today ? prev[Math.min(today, prev.length) - 1] : 0;
+    return { cur, prev, today, spent, avg, projection: month === nowKey ? avg * cur.length : null, prevSameDay };
+  }, [txs, month, prevKey]);
+
+  const budgetRows = useMemo(() => {
+    const spent = new Map(byCat.map(c => [c.k, c.v]));
+    const names = [...new Set([...Object.keys(budgets), ...byCat.map(c => c.k).filter(k => k !== UNCAT)])];
+    return names.map(k => ({ k, v: spent.get(k) || 0, b: budgets[k] || 0 }))
+      .sort((a, b) => (b.b ? 1 : 0) - (a.b ? 1 : 0) || (b.b && a.b ? b.v / b.b - a.v / a.b : b.v - a.v));
+  }, [budgets, byCat]);
+  const budgetTotal = sum(budgetRows.filter(r => r.b), r => r.b);
+  const budgetUsed = sum(budgetRows.filter(r => r.b), r => r.v);
+
+  async function saveBudget(category: string, amount: number | null) {
+    setBudgetFor(null);
+    setError(null);
+    const before = budgets;
+    setBudgets(prev => { const next = { ...prev }; if (amount && amount > 0) next[category] = amount; else delete next[category]; return next; });
+    try {
+      const res = await fetch('/invoice/keuangan/budget', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ category, amount }) });
+      if (!res.ok) throw new Error(String(res.status));
+      const saved = (await res.json().catch(() => ({}))) as { budgets?: Record<string, number> };
+      if (saved.budgets) setBudgets(saved.budgets);
+    } catch {
+      setBudgets(before);
+      setError('Budget gagal disimpen. Coba lagi.');
+    }
+  }
 
   // List rows for the current mode.
   const needle = q.trim().toLowerCase();
@@ -204,7 +259,6 @@ export default function FinanceView({ data }: { data: FinanceData }) {
     if (window.matchMedia('(max-width: 1023px)').matches) listRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
   const net = inSum == null ? null : inSum - outSum;
-  const total = mode === 'keluar' ? outSum : inShown;
   const totalNote = mode === 'keluar'
     ? (stLive ? (emailOut > st!.summary.outSum ? `${monthTx.length} transaksi myBCA (email); mutasi live baru ${st!.summary.outCount} baris` : `${st!.summary.outCount} transaksi, mutasi myBCA live (sebagian bulan)`) : st ? `${st.summary.outCount} transaksi, angka resmi e-statement` : `${monthTx.length} transaksi myBCA. Gesek debit & ATM nunggu e-statement.`)
     : (inSum != null ? `${st!.summary.inCount} transaksi${stLive ? ', mutasi live' : ''}${billPaid ? ` · ${rp(billPaid)} dari tagihan Siggy` : ''}` : billPaid ? 'Dari tagihan Siggy yang udah dibayar' : 'Belum ada mutasi masuk bulan ini');
@@ -237,6 +291,12 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                 <div className="min-w-0">
                   <p className="text-xs text-zinc-400">{mode === 'keluar' ? 'Keluar' : 'Masuk'} {monthLabel(month, true)}</p>
                   <p className={`fin-num mt-1 text-[34px] font-semibold leading-none sm:text-[40px] ${mode === 'masuk' ? 'text-[#7DF9C6]' : ''}`}>{total ? rp(total) : '—'}</p>
+                  {delta != null && (
+                    <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] font-semibold">
+                      <span className={(mode === 'keluar' ? delta > 0 : delta < 0) ? 'text-[#FFB86B]' : 'text-[#7DF9C6]'}>{delta > 0 ? '▲' : '▼'} {Math.abs(Math.round(delta * 100))}%</span>
+                      <span className="font-normal text-zinc-400">vs {monthLabel(prevKey)} ({rpShort(prevTotal)})</span>
+                    </p>
+                  )}
                 </div>
                 {net != null && (
                   <div className="shrink-0 text-right">
@@ -248,6 +308,47 @@ export default function FinanceView({ data }: { data: FinanceData }) {
               <p className="mt-2 text-xs leading-relaxed text-zinc-400">{totalNote}</p>
               <BarChart chart={chart} mode={mode} month={month} onPick={setMonth} />
             </section>
+
+            {mode === 'keluar' && trend.today > 0 && (
+              <section className="fin-card fin-rise p-4 sm:p-5" aria-label="Tren harian">
+                <div className="flex items-baseline justify-between gap-3">
+                  <h2 className="text-[15px] font-semibold">Tren harian</h2>
+                  <p className="flex items-center gap-3 text-[11px] text-zinc-400">
+                    <span className="flex items-center gap-1.5"><i className="inline-block h-[3px] w-3 rounded-full bg-[#B9A6FF]" />{monthLabel(month)}</span>
+                    <span className="flex items-center gap-1.5"><i className="inline-block h-[3px] w-3 rounded-full bg-zinc-600" />{monthLabel(prevKey)}</span>
+                  </p>
+                </div>
+                <TrendChart cur={trend.cur} prev={trend.prev} today={trend.today} />
+                <div className="mt-4 grid grid-cols-3 gap-2.5">
+                  <Stat label="Per hari" value={rpShort(trend.avg)} />
+                  {trend.projection != null
+                    ? <Stat label="Proyeksi" value={rpShort(trend.projection)} />
+                    : <Stat label="Total" value={rpShort(trend.spent)} />}
+                  <Stat label={`${monthLabel(prevKey)} tgl ${Math.min(trend.today, trend.prev.length)}`} value={rpShort(trend.prevSameDay)}
+                    note={trend.prevSameDay ? `${trend.spent >= trend.prevSameDay ? '+' : '−'}${rpShort(Math.abs(trend.spent - trend.prevSameDay))}` : undefined} />
+                </div>
+              </section>
+            )}
+
+            {mode === 'keluar' && (
+              <section className="fin-card fin-rise p-4 sm:p-5" aria-label="Budget">
+                <div className="flex items-baseline justify-between gap-3">
+                  <h2 className="text-[15px] font-semibold">Budget bulanan</h2>
+                  {budgetTotal > 0 && <p className="fin-num text-xs text-zinc-400"><span className={budgetUsed > budgetTotal ? 'text-[#FF8A8A]' : 'text-white'}>{rp(budgetUsed)}</span> / {rp(budgetTotal)}</p>}
+                </div>
+                <p className="mt-0.5 text-xs text-zinc-500">{budgetTotal ? 'Siggy DM kalau satu kategori udah 80%.' : 'Kasih batas per kategori. Siggy DM kalau udah 80%.'}</p>
+                {budgetRows.length === 0 ? <Empty>Belum ada kategori bulan ini.</Empty> : (
+                  <ul className="mt-3 space-y-1">
+                    {budgetRows.slice(0, 10).map(r => (
+                      <li key={r.k}>
+                        <BudgetRow name={r.k} spent={r.v} budget={r.b} color={catColor(r.k)} onClick={() => setBudgetFor(r.k)} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <button onClick={() => setBudgetFor('')} className="fin-press mt-2 min-h-[44px] rounded-full px-1 text-xs font-semibold text-[#E8FF5A]">+ Budget kategori lain</button>
+              </section>
+            )}
 
             {/* Categories (keluar) or senders (masuk) */}
             <section className="fin-card fin-rise p-4 sm:p-5">
@@ -261,7 +362,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                     <Donut parts={byCat.map(c => ({ label: c.k, value: c.v, color: catColor(c.k) }))} total={emailOut} />
                     <div className="mt-4 grid grid-cols-2 gap-2.5">
                       {byCat.map(c => (
-                        <CategoryTile key={c.k} name={c.k} count={c.n} value={c.v} color={catColor(c.k)} active={catFilter === c.k} onClick={() => pickFilter(c.k)} />
+                        <CategoryTile key={c.k} name={c.k} count={c.n} value={c.v} color={catColor(c.k)} budget={budgets[c.k]} active={catFilter === c.k} onClick={() => pickFilter(c.k)} />
                       ))}
                     </div>
                   </>
@@ -389,6 +490,11 @@ export default function FinanceView({ data }: { data: FinanceData }) {
           <br />Masuk & mutasi lengkap dari Sync BCA, atau e-statement (dicocokin ke ringkasan BCA) kalau udah ada.
         </p>
       </div>
+
+      {budgetFor != null && (
+        <BudgetSheet category={budgetFor} options={categories} current={budgetFor ? budgets[budgetFor] : undefined} spent={budgetFor ? (byCat.find(c => c.k === budgetFor)?.v ?? 0) : 0}
+          color={catColor} onCancel={() => setBudgetFor(null)} onSave={saveBudget} />
+      )}
 
       {editing && (
         <CategorySheet tx={editing} options={categories} color={catColor} onCancel={() => setEditing(null)} onSave={v => saveCategory(editing, v)} />
@@ -623,7 +729,7 @@ function Donut({ parts, total }: { parts: { label: string; value: number; color:
   );
 }
 
-function CategoryTile({ name, count, value, color, active, onClick }: { name: string; count: number; value: number; color: string; active: boolean; onClick: () => void }) {
+function CategoryTile({ name, count, value, color, budget, active, onClick }: { name: string; count: number; value: number; color: string; budget?: number; active: boolean; onClick: () => void }) {
   return (
     <button onClick={onClick} aria-pressed={active}
       className={`fin-tile fin-press min-h-[92px] min-w-0 p-3.5 text-left ${active ? '!border-[#E8FF5A] bg-[#1E1E14]' : 'hover:bg-[#1D1D22]'}`}>
@@ -632,7 +738,8 @@ function CategoryTile({ name, count, value, color, active, onClick }: { name: st
         <span className={`truncate text-xs ${name === UNCAT ? 'text-zinc-500' : 'text-zinc-300'}`}>{name}</span>
       </div>
       <p className="fin-num mt-2 truncate text-lg font-semibold">{rp(value)}</p>
-      <p className="text-[11px] text-zinc-500">{count} transaksi</p>
+      <p className="text-[11px] text-zinc-500">{count} transaksi{budget ? ` · ${Math.round((value / budget) * 100)}% budget` : ''}</p>
+      {budget ? <Meter value={value} max={budget} color={color} className="mt-2" /> : null}
     </button>
   );
 }
@@ -678,6 +785,122 @@ function CategorySheet({ tx, options, color, onCancel, onSave }: { tx: Tx; optio
             <button type="button" onClick={onCancel} className="fin-press min-h-[50px] rounded-2xl bg-[#1F1F24] text-sm font-semibold">Batal</button>
             <button type="button" onClick={() => onSave('')} disabled={!tx.category} className="fin-press min-h-[50px] rounded-2xl bg-[#1F1F24] text-sm font-semibold text-zinc-300 disabled:opacity-40">Kosongin</button>
             <button type="submit" className="fin-press min-h-[50px] rounded-2xl bg-white text-sm font-semibold text-black">Simpan</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function Meter({ value, max, color, className = '' }: { value: number; max: number; color: string; className?: string }) {
+  const pct = max ? value / max : 0;
+  const over = pct > 1;
+  return (
+    <div className={`h-1.5 w-full overflow-hidden rounded-full bg-white/[0.07] ${className}`} role="meter" aria-valuemin={0} aria-valuemax={max} aria-valuenow={value}>
+      <div className="h-full rounded-full" style={{ width: `${Math.min(100, pct * 100)}%`, background: over ? '#FF8A8A' : pct >= 0.8 ? '#FFB86B' : color }} />
+    </div>
+  );
+}
+
+function BudgetRow({ name, spent, budget, color, onClick }: { name: string; spent: number; budget: number; color: string; onClick: () => void }) {
+  const left = budget - spent;
+  return (
+    <button onClick={onClick} aria-label={`Atur budget ${name}`} className="fin-press -mx-2 w-[calc(100%+1rem)] rounded-2xl px-2 py-2.5 text-left hover:bg-white/[0.03]">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="flex min-w-0 items-center gap-2 text-sm">
+          <i className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
+          <span className="truncate">{name}</span>
+        </span>
+        <span className="fin-num shrink-0 text-xs text-zinc-400">
+          {budget ? (
+            <>
+              <span className={left < 0 ? 'font-semibold text-[#FF8A8A]' : 'text-zinc-200'}>{rpShort(spent)}</span> / {rpShort(budget)}
+              <span className={`ml-2 ${left < 0 ? 'text-[#FF8A8A]' : 'text-zinc-500'}`}>{left < 0 ? `lewat ${rpShort(-left)}` : `sisa ${rpShort(left)}`}</span>
+            </>
+          ) : <><span className="text-zinc-200">{rpShort(spent)}</span><span className="ml-2 text-[#E8FF5A]">+ budget</span></>}
+        </span>
+      </div>
+      {budget ? <Meter value={spent} max={budget} color={color} className="mt-2" /> : null}
+    </button>
+  );
+}
+
+function Stat({ label, value, note }: { label: string; value: string; note?: string }) {
+  return (
+    <div className="fin-tile min-w-0 p-3">
+      <p className="truncate text-[11px] text-zinc-400">{label}</p>
+      <p className="fin-num mt-1 truncate text-base font-semibold">{value}</p>
+      {note && <p className="fin-num truncate text-[11px] text-zinc-500">{note}</p>}
+    </div>
+  );
+}
+
+function TrendChart({ cur, prev, today }: { cur: number[]; prev: number[]; today: number }) {
+  const W = 320, H = 120, P = 4;
+  const days = Math.max(cur.length, prev.length);
+  const max = Math.max(1, ...cur.slice(0, today), ...prev);
+  const x = (i: number) => P + (i / Math.max(1, days - 1)) * (W - 2 * P);
+  const y = (v: number) => H - P - (v / max) * (H - 2 * P);
+  const path = (vals: number[]) => vals.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const shown = cur.slice(0, today);
+  const last = shown.length - 1;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="mt-4 h-32 w-full" preserveAspectRatio="none" role="img" aria-label="Pengeluaran kumulatif per hari, bulan ini dibanding bulan lalu">
+      <defs>
+        <linearGradient id="fin-trend" x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0" stopColor="#B9A6FF" stopOpacity=".35" /><stop offset="1" stopColor="#B9A6FF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      {[0.25, 0.5, 0.75].map(f => <line key={f} x1={P} x2={W - P} y1={y(max * f)} y2={y(max * f)} stroke="rgba(255,255,255,.05)" vectorEffect="non-scaling-stroke" />)}
+      <path d={path(prev)} fill="none" stroke="#52525B" strokeWidth="1.5" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
+      {last >= 0 && <path d={`${path(shown)} L${x(last).toFixed(1)},${H - P} L${x(0).toFixed(1)},${H - P} Z`} fill="url(#fin-trend)" />}
+      <path d={path(shown)} fill="none" stroke="#B9A6FF" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+function BudgetSheet({ category, options, current, spent, color, onCancel, onSave }: { category: string; options: string[]; current?: number; spent: number; color: (c: string) => string; onCancel: () => void; onSave: (c: string, amount: number | null) => void }) {
+  const [c, setC] = useState(category);
+  const [v, setV] = useState(current ? String(current) : '');
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel(); };
+    window.addEventListener('keydown', onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
+  }, [onCancel]);
+  const amount = Number(v.replace(/\D/g, '')) || 0;
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-6" onClick={onCancel} role="dialog" aria-modal="true" aria-label="Atur budget">
+      <div className="fin-sheet w-full max-w-md rounded-t-[28px] border border-white/[0.08] bg-[#141418] p-5 sm:rounded-[28px]"
+        style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }} onClick={e => e.stopPropagation()}>
+        <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/20 sm:hidden" />
+        <p className="text-xs text-zinc-400">Budget per bulan</p>
+        {category ? (
+          <p className="mt-1 flex items-center gap-2 text-lg font-semibold"><i className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: color(category) }} />{category}</p>
+        ) : (
+          <div className="mt-2 flex max-h-36 flex-wrap gap-2 overflow-y-auto">
+            {options.map(o => (
+              <button type="button" key={o} onClick={() => setC(o)}
+                className={`fin-press min-h-[40px] rounded-full border px-3.5 text-sm ${o === c ? 'border-[#E8FF5A] text-white' : 'border-white/[0.08] text-zinc-300'}`}
+                style={{ background: `${color(o)}1F` }}>
+                <i className="mr-1.5 inline-block h-2 w-2 rounded-full align-middle" style={{ background: color(o) }} />{o}
+              </button>
+            ))}
+          </div>
+        )}
+        <form className="mt-4" onSubmit={e => { e.preventDefault(); if (c) onSave(c, amount || null); }}>
+          <label className="text-xs font-medium text-zinc-400" htmlFor="fin-budget">Batas</label>
+          <div className="mt-1.5 flex min-h-[48px] items-center rounded-2xl border border-white/[0.08] bg-[#1C1C21] px-4 focus-within:border-[#B9A6FF]/70">
+            <span className="text-zinc-500">Rp</span>
+            <input id="fin-budget" value={amount ? amount.toLocaleString('id-ID') : ''} onChange={e => setV(e.target.value)} inputMode="numeric" placeholder="1.500.000" autoComplete="off" autoFocus
+              className="fin-num min-w-0 flex-1 bg-transparent px-2 text-base outline-none" />
+          </div>
+          {spent > 0 && <p className="mt-2 text-[11px] text-zinc-500">Bulan ini udah keluar {rp(spent)}.</p>}
+          <div className="mt-4 grid grid-cols-[1fr_1fr_1.4fr] gap-2">
+            <button type="button" onClick={onCancel} className="fin-press min-h-[50px] rounded-2xl bg-[#1F1F24] text-sm font-semibold">Batal</button>
+            <button type="button" onClick={() => c && onSave(c, null)} disabled={!current} className="fin-press min-h-[50px] rounded-2xl bg-[#1F1F24] text-sm font-semibold text-zinc-300 disabled:opacity-40">Hapus</button>
+            <button type="submit" disabled={!c || !amount} className="fin-press min-h-[50px] rounded-2xl bg-white text-sm font-semibold text-black disabled:opacity-40">Simpan</button>
           </div>
         </form>
       </div>
