@@ -32,10 +32,10 @@ function groupSum<T>(rows: T[], key: (r: T) => string, val: (r: T) => number) {
 }
 
 // Pastel set from the references: lime, mint, lavender, sky, pink, peach...
-const CAT_COLORS = ['#E8FF5A', '#7DF9C6', '#B9A6FF', '#7CC8FF', '#FF9ECF', '#FFB86B', '#5EEAD4', '#F87171', '#A3E635', '#E879F9'];
+const CAT_COLORS = ['#FFD60A', '#7DF9C6', '#FFD23F', '#7CC8FF', '#FF9ECF', '#FFB86B', '#5EEAD4', '#F87171', '#A3E635', '#E879F9'];
 // Standard categories keep one colour each (same list as lib/bca-categorize.cjs).
 const STANDARD = ['Makan', 'Jajan & Kopi', 'Transport', 'Belanja', 'Tagihan & Pulsa', 'Langganan & Digital', 'Lifestyle', 'Transfer'];
-const STD_COLORS: Record<string, string> = { Makan: '#FFB86B', 'Jajan & Kopi': '#E8FF5A', Transport: '#7CC8FF', Belanja: '#FF9ECF', 'Tagihan & Pulsa': '#B9A6FF', 'Langganan & Digital': '#5EEAD4', Lifestyle: '#F0ABFC', Transfer: '#A1A1AA' };
+const STD_COLORS: Record<string, string> = { Makan: '#FFB86B', 'Jajan & Kopi': '#FFD60A', Transport: '#7CC8FF', Belanja: '#FF9ECF', 'Tagihan & Pulsa': '#FFD23F', 'Langganan & Digital': '#5EEAD4', Lifestyle: '#F0ABFC', Transfer: '#A1A1AA' };
 const payeeKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const UNCAT = 'belum dikategoriin';
 // BCA trailer without the amount and name the row already shows:
@@ -43,22 +43,26 @@ const UNCAT = 'belum dikategoriin';
 const shortDesc = (d: string) => (d || '').replace(/\s+\d[\d.,]*\.\d{2}.*$/, '').trim();
 const HIDE_KEY = 'siggy-keuangan-hide-balance';
 
+// Siggy yellow: black + BTC-jersey yellow. Layout after Purrweb's "Finance Manager" shot (Dribbble 21892643).
 const FIN_CSS = `
-html, body { background-color: #09090B !important; }
-.fin-root { min-height: 100dvh; background: #09090B; color: #FAFAFA;
+html, body { background-color: #0B0A07 !important; }
+.fin-root { min-height: 100dvh; color: #FBF8EE;
+  background: radial-gradient(90% 45% at 50% -8%, rgba(255,205,0,.16) 0%, rgba(255,205,0,0) 70%), #0B0A07;
   padding: calc(env(safe-area-inset-top) + 12px) max(16px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 32px) max(16px, env(safe-area-inset-left));
-  -webkit-tap-highlight-color: transparent; overflow-x: hidden; }
-.fin-card { background: #121215; border: 1px solid rgba(255,255,255,0.07); border-radius: 22px; }
-.fin-tile { background: #18181C; border: 1px solid rgba(255,255,255,0.06); border-radius: 18px; }
-.fin-aurora { position: relative; overflow: hidden; border-radius: 24px; color: #09090B; background:
-  radial-gradient(60% 90% at 8% 10%, #7DF9FF 0%, rgba(125,249,255,0) 70%),
-  radial-gradient(55% 80% at 95% 5%, #B9A6FF 0%, rgba(185,166,255,0) 70%),
-  radial-gradient(60% 80% at 15% 105%, #E8FF5A 0%, rgba(232,255,90,0) 70%),
-  radial-gradient(55% 75% at 100% 100%, #7DF9C6 0%, rgba(125,249,198,0) 70%),
-  radial-gradient(45% 60% at 55% 50%, #FFB3DA 0%, rgba(255,179,218,0) 75%),
-  #C9C2FF; }
-.fin-aurora::after { content: ''; position: absolute; inset: 0; pointer-events: none; opacity: .18; mix-blend-mode: soft-light;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
+  -webkit-tap-highlight-color: transparent; overflow-x: hidden; letter-spacing: -0.01em; }
+.fin-root h2 { letter-spacing: -0.02em; }
+.fin-card { background: rgba(255,232,160,0.045); border: 1px solid rgba(255,220,120,0.10); border-radius: 24px; }
+.fin-tile { background: rgba(255,232,160,0.06); border: 1px solid rgba(255,220,120,0.08); border-radius: 18px; }
+.fin-aurora { position: relative; overflow: hidden; border-radius: 26px; color: #141000;
+  background: radial-gradient(70% 90% at 90% 0%, rgba(255,255,255,.35) 0%, rgba(255,255,255,0) 60%),
+    linear-gradient(140deg, #FFE45C 0%, #FFCF0D 50%, #FFB400 100%);
+  box-shadow: 0 18px 44px -20px rgba(255,190,0,.6); }
+.fin-aurora::before, .fin-aurora::after { content: ''; position: absolute; border-radius: 50%; pointer-events: none; background: rgba(255,255,255,.16); }
+.fin-aurora::before { width: 220px; height: 220px; right: -80px; top: -110px; }
+.fin-aurora::after { width: 260px; height: 160px; left: -70px; bottom: -100px; }
+.fin-side { border-radius: 22px; background: rgba(255,232,160,0.06); border: 1px solid rgba(255,220,120,0.12); }
+.fin-side span.v { writing-mode: vertical-rl; transform: rotate(180deg); }
+.fin-siggy { position: absolute; z-index: 2; pointer-events: none; filter: drop-shadow(0 10px 14px rgba(0,0,0,.45)); }
 .fin-num { font-variant-numeric: tabular-nums; letter-spacing: -0.03em; }
 .fin-press { transition: transform .15s ease, background-color .15s ease, opacity .15s ease; }
 .fin-press:active { transform: scale(0.97); }
@@ -66,7 +70,7 @@ html, body { background-color: #09090B !important; }
 @keyframes finRise { from { opacity: 0; transform: translateY(8px) } to { opacity: 1; transform: none } }
 .fin-sheet { animation: finSheet .28s cubic-bezier(.2,.8,.2,1) both; }
 @keyframes finSheet { from { transform: translateY(24px); opacity: 0 } to { transform: none; opacity: 1 } }
-.fin-scroll::-webkit-scrollbar { width: 6px } .fin-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,.12); border-radius: 9px }
+.fin-scroll::-webkit-scrollbar { width: 6px } .fin-scroll::-webkit-scrollbar-thumb { background: rgba(255,230,150,.2); border-radius: 9px }
 @media (prefers-reduced-motion: reduce) { .fin-rise, .fin-sheet { animation: none } .fin-press { transition: none } }
 `;
 
@@ -135,7 +139,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
 
   const standard = data.standardCategories?.length ? data.standardCategories : STANDARD;
   const categories = useMemo(() => [...standard, ...[...new Set(txs.map(t => t.category).filter(Boolean) as string[])].filter(c => !standard.includes(c)).sort()], [txs, standard]);
-  const catColor = (c: string) => (c === UNCAT ? '#52525B' : STD_COLORS[c] || CAT_COLORS[[...c].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % CAT_COLORS.length]);
+  const catColor = (c: string) => (c === UNCAT ? '#6B6450' : STD_COLORS[c] || CAT_COLORS[[...c].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % CAT_COLORS.length]);
   const byCat = groupSum(monthTx, t => t.category || UNCAT, t => t.amount);
   const ownByCat = new Map(groupSum(monthTx, t => t.category || UNCAT, ownOf).map(c => [c.k, c.v]));
   const friendsOut = sum(monthTx, t => t.friends?.friends ?? 0);
@@ -209,12 +213,12 @@ export default function FinanceView({ data }: { data: FinanceData }) {
     if (mode === 'keluar' && listKind === 'mybca') {
       out = monthTx
         .filter(t => !catFilter || (t.category || UNCAT) === catFilter)
-        .map(t => ({ key: t.id, at: t.at, title: t.payee, sub: `${t.category || '+ kategori'} · ${timeLabel(t.at)} · ${t.type}${t.remarks ? ` · "${t.remarks}"` : ''}`, amount: t.amount, dir: 'out' as const, tx: t, color: t.category ? catColor(t.category) : '#52525B' }));
+        .map(t => ({ key: t.id, at: t.at, title: t.payee, sub: `${t.category || '+ kategori'} · ${timeLabel(t.at)} · ${t.type}${t.remarks ? ` · "${t.remarks}"` : ''}`, amount: t.amount, dir: 'out' as const, tx: t, color: t.category ? catColor(t.category) : '#6B6450' }));
     } else {
       const src: StRow[] = mode === 'masuk' ? stIn : stOut;
       out = src
         .filter(r => mode !== 'masuk' || !catFilter || r.party === catFilter)
-        .map((r, i) => ({ key: `${r.at}-${i}`, at: r.at, title: r.party, sub: shortDesc(r.desc), amount: r.amount, dir: r.dir, color: r.dir === 'in' ? '#7DF9C6' : '#B9A6FF' }));
+        .map((r, i) => ({ key: `${r.at}-${i}`, at: r.at, title: r.party, sub: shortDesc(r.desc), amount: r.amount, dir: r.dir, color: r.dir === 'in' ? '#7DF9C6' : '#FFD23F' }));
     }
     return out.filter(r => !needle || `${r.title} ${r.sub}`.toLowerCase().includes(needle)).sort((a, b) => b.at - a.at);
     // catColor is derived from constants only
@@ -275,9 +279,9 @@ export default function FinanceView({ data }: { data: FinanceData }) {
         <header className="fin-rise flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/siggy-girl-happy.png" alt="" className="h-9 w-9 shrink-0 rounded-full bg-white object-cover" />
+            <img src="/siggy-girl-happy.png" alt="" className="h-9 w-9 shrink-0 rounded-full bg-[#FFD60A] object-cover" />
             <div className="min-w-0 leading-tight">
-              <p className="text-[11px] text-zinc-400">Siggy</p>
+              <p className="text-[11px] text-[#B8B19D]">Siggy</p>
               <p className="truncate text-[15px] font-semibold">Keuangan</p>
             </div>
           </div>
@@ -293,26 +297,26 @@ export default function FinanceView({ data }: { data: FinanceData }) {
               <Segmented<Mode> value={mode} onChange={pickMode} options={[['keluar', 'Keluar'], ['masuk', 'Masuk']]} />
               <div className="mt-5 flex items-end justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-xs text-zinc-400">{mode === 'keluar' ? 'Keluar' : 'Masuk'} {monthLabel(month, true)}</p>
+                  <p className="text-xs text-[#B8B19D]">{mode === 'keluar' ? 'Keluar' : 'Masuk'} {monthLabel(month, true)}</p>
                   <p className={`fin-num mt-1 text-[34px] font-semibold leading-none sm:text-[40px] ${mode === 'masuk' ? 'text-[#7DF9C6]' : ''}`}>{total ? rp(total) : '—'}</p>
                   {delta != null && (
                     <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] font-semibold">
                       <span className={(mode === 'keluar' ? delta > 0 : delta < 0) ? 'text-[#FFB86B]' : 'text-[#7DF9C6]'}>{delta > 0 ? '▲' : '▼'} {Math.abs(Math.round(delta * 100))}%</span>
-                      <span className="font-normal text-zinc-400">vs {monthLabel(prevKey)} ({rpShort(prevTotal)})</span>
+                      <span className="font-normal text-[#B8B19D]">vs {monthLabel(prevKey)} ({rpShort(prevTotal)})</span>
                     </p>
                   )}
                 </div>
                 {net != null && (
                   <div className="shrink-0 text-right">
-                    <p className="text-[11px] text-zinc-400">Selisih</p>
-                    <p className={`fin-num text-sm font-semibold ${net >= 0 ? 'text-[#7DF9C6]' : 'text-zinc-200'}`}>{net >= 0 ? '+' : '−'}{rpShort(Math.abs(net))}</p>
+                    <p className="text-[11px] text-[#B8B19D]">Selisih</p>
+                    <p className={`fin-num text-sm font-semibold ${net >= 0 ? 'text-[#7DF9C6]' : 'text-[#EEE9DA]'}`}>{net >= 0 ? '+' : '−'}{rpShort(Math.abs(net))}</p>
                   </div>
                 )}
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-zinc-400">{totalNote}</p>
+              <p className="mt-2 text-xs leading-relaxed text-[#B8B19D]">{totalNote}</p>
               {mode === 'keluar' && friendsOut > 0 && (
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-                  <span className="fin-num font-semibold text-zinc-200">{rp(emailOut - friendsOut)}</span> buat lu sendiri · <span className="fin-num font-semibold text-[#FFB86B]">{rp(friendsOut)}</span> talangin temen (tagihan Siggy)
+                <p className="mt-1.5 text-xs leading-relaxed text-[#B8B19D]">
+                  <span className="fin-num font-semibold text-[#EEE9DA]">{rp(emailOut - friendsOut)}</span> buat lu sendiri · <span className="fin-num font-semibold text-[#FFB86B]">{rp(friendsOut)}</span> talangin temen (tagihan Siggy)
                 </p>
               )}
               <BarChart chart={chart} mode={mode} month={month} onPick={setMonth} />
@@ -322,8 +326,8 @@ export default function FinanceView({ data }: { data: FinanceData }) {
               <section className="fin-card fin-rise p-4 sm:p-5" aria-label="Tren harian">
                 <div className="flex items-baseline justify-between gap-3">
                   <h2 className="text-[15px] font-semibold">Tren harian</h2>
-                  <p className="flex items-center gap-3 text-[11px] text-zinc-400">
-                    <span className="flex items-center gap-1.5"><i className="inline-block h-[3px] w-3 rounded-full bg-[#B9A6FF]" />{monthLabel(month)}</span>
+                  <p className="flex items-center gap-3 text-[11px] text-[#B8B19D]">
+                    <span className="flex items-center gap-1.5"><i className="inline-block h-[3px] w-3 rounded-full bg-[#FFD23F]" />{monthLabel(month)}</span>
                     <span className="flex items-center gap-1.5"><i className="inline-block h-[3px] w-3 rounded-full bg-zinc-600" />{monthLabel(prevKey)}</span>
                   </p>
                 </div>
@@ -343,9 +347,9 @@ export default function FinanceView({ data }: { data: FinanceData }) {
               <section className="fin-card fin-rise p-4 sm:p-5" aria-label="Budget">
                 <div className="flex items-baseline justify-between gap-3">
                   <h2 className="text-[15px] font-semibold">Budget bulanan</h2>
-                  {budgetTotal > 0 && <p className="fin-num text-xs text-zinc-400"><span className={budgetUsed > budgetTotal ? 'text-[#FF8A8A]' : 'text-white'}>{rp(budgetUsed)}</span> / {rp(budgetTotal)}</p>}
+                  {budgetTotal > 0 && <p className="fin-num text-xs text-[#B8B19D]"><span className={budgetUsed > budgetTotal ? 'text-[#FF8A8A]' : 'text-white'}>{rp(budgetUsed)}</span> / {rp(budgetTotal)}</p>}
                 </div>
-                <p className="mt-0.5 text-xs text-zinc-500">{budgetTotal ? 'Dihitung dari bagian lu sendiri. Siggy DM kalau udah 80%.' : 'Kasih batas per kategori, dihitung dari bagian lu sendiri. Siggy DM kalau udah 80%.'}</p>
+                <p className="mt-0.5 text-xs text-[#8A836F]">{budgetTotal ? 'Dihitung dari bagian lu sendiri. Siggy DM kalau udah 80%.' : 'Kasih batas per kategori, dihitung dari bagian lu sendiri. Siggy DM kalau udah 80%.'}</p>
                 {budgetRows.length === 0 ? <Empty>Belum ada kategori bulan ini.</Empty> : (
                   <ul className="mt-3 space-y-1">
                     {budgetRows.slice(0, 10).map(r => (
@@ -355,7 +359,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                     ))}
                   </ul>
                 )}
-                <button onClick={() => setBudgetFor('')} className="fin-press mt-2 min-h-[44px] rounded-full px-1 text-xs font-semibold text-[#E8FF5A]">+ Budget kategori lain</button>
+                <button onClick={() => setBudgetFor('')} className="fin-press mt-2 min-h-[44px] rounded-full px-1 text-xs font-semibold text-[#FFD60A]">+ Budget kategori lain</button>
               </section>
             )}
 
@@ -363,7 +367,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
             <section className="fin-card fin-rise p-4 sm:p-5">
               <div className="flex items-baseline justify-between gap-3">
                 <h2 className="text-[15px] font-semibold">{mode === 'keluar' ? 'Per kategori' : 'Masuk dari'}</h2>
-                <p className="text-[11px] text-zinc-500">{mode === 'keluar' ? 'Transaksi myBCA · ketuk buat nyaring' : stLive ? 'Mutasi myBCA live' : st ? 'E-statement' : 'Tagihan Siggy'}</p>
+                <p className="text-[11px] text-[#8A836F]">{mode === 'keluar' ? 'Transaksi myBCA · ketuk buat nyaring' : stLive ? 'Mutasi myBCA live' : st ? 'E-statement' : 'Tagihan Siggy'}</p>
               </div>
               {mode === 'keluar' ? (
                 byCat.length === 0 ? <Empty>Belum ada transaksi bulan ini.</Empty> : (
@@ -389,11 +393,11 @@ export default function FinanceView({ data }: { data: FinanceData }) {
               <section className="fin-card fin-rise p-4 sm:p-5">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                   <h2 className="text-[15px] font-semibold">Tagihan Siggy</h2>
-                  <p className="fin-num text-xs text-zinc-400">
+                  <p className="fin-num text-xs text-[#B8B19D]">
                     <span className="text-[#7DF9C6]">{rp(billPaid)}</span> dibayar{billUnpaid > 0 && <> · <span className="text-[#FFB86B]">{rp(billUnpaid)}</span> belum</>}
                   </p>
                 </div>
-                <p className="mt-0.5 text-xs text-zinc-500">Patungan yang lu talangin. Bagian lu sendiri gak diitung.</p>
+                <p className="mt-0.5 text-xs text-[#8A836F]">Patungan yang lu talangin. Bagian lu sendiri gak diitung.</p>
                 <ul className="mt-2">
                   {(allBills ? monthBills : monthBills.slice(0, 4)).map(b => {
                     const paid = sum(b.people.filter(p => p.paid), p => p.amount);
@@ -404,18 +408,18 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                         <Avatar name={b.title} color={owing.length ? '#FFB86B' : '#7DF9C6'} />
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-medium">{b.title}</p>
-                          <p className="truncate text-xs text-zinc-400">{dayLabel(b.at)} · {owing.length ? <span className="text-[#FFB86B]">belum: {owing.map(p => p.name).join(', ')}</span> : `${b.people.length} orang, lunas`}</p>
+                          <p className="truncate text-xs text-[#B8B19D]">{dayLabel(b.at)} · {owing.length ? <span className="text-[#FFB86B]">belum: {owing.map(p => p.name).join(', ')}</span> : `${b.people.length} orang, lunas`}</p>
                         </div>
                         <p className="fin-num shrink-0 text-right text-sm">
                           <span className="font-semibold text-[#7DF9C6]">+{rp(paid)}</span>
-                          {owing.length > 0 && <span className="block text-[11px] text-zinc-500">dari {rp(all)}</span>}
+                          {owing.length > 0 && <span className="block text-[11px] text-[#8A836F]">dari {rp(all)}</span>}
                         </p>
                       </li>
                     );
                   })}
                 </ul>
                 {monthBills.length > 4 && (
-                  <button onClick={() => setAllBills(v => !v)} className="fin-press mt-1 min-h-[44px] rounded-full px-1 text-xs font-semibold text-[#E8FF5A]">
+                  <button onClick={() => setAllBills(v => !v)} className="fin-press mt-1 min-h-[44px] rounded-full px-1 text-xs font-semibold text-[#FFD60A]">
                     {allBills ? 'Ringkas' : `Lihat semua ${monthBills.length} tagihan`}
                   </button>
                 )}
@@ -426,16 +430,16 @@ export default function FinanceView({ data }: { data: FinanceData }) {
           {/* RIGHT: transactions */}
           <section ref={listRef} id="daftar" className="fin-card fin-rise min-w-0 scroll-mt-4 p-4 sm:p-5 lg:sticky lg:top-6 lg:flex lg:max-h-[calc(100dvh-3rem)] lg:flex-col">
             <div className="flex items-center justify-between gap-3">
-              <h2 className="text-[15px] font-semibold">Transaksi</h2>
+              <h2 className="flex items-center gap-2 text-[15px] font-semibold">Transaksi<span className="grid h-5 min-w-5 place-items-center rounded-full bg-[#FFD60A] px-1.5 text-[11px] font-bold text-[#17150D]">{rows.length}</span></h2>
               {mode === 'keluar' ? (
                 <Segmented<'mybca' | 'mutasi'> small value={listKind} onChange={setListKind} options={[['mybca', `myBCA ${monthTx.length}`], ['mutasi', `Mutasi ${stOut.length}`]]} />
-              ) : <span className="text-xs text-zinc-500">{stIn.length} masuk</span>}
+              ) : <span className="text-xs text-[#8A836F]">{stIn.length} masuk</span>}
             </div>
             <div className="mt-3 flex items-center gap-2">
               <input value={q} onChange={e => setQ(e.target.value)} placeholder="Cari nama, kategori, keterangan" type="search" aria-label="Cari transaksi"
-                className="min-h-[44px] w-full min-w-0 rounded-2xl border border-white/[0.06] bg-[#18181C] px-4 text-[15px] outline-none placeholder:text-zinc-500 focus:border-[#B9A6FF]/60" />
+                className="min-h-[44px] w-full min-w-0 rounded-2xl border border-white/[0.06] bg-white/[0.07] px-4 text-[15px] outline-none placeholder:text-[#8A836F] focus:border-[#FFD23F]/60" />
               {catFilter && (
-                <button onClick={() => setCatFilter(null)} className="fin-press min-h-[44px] max-w-[45%] shrink-0 truncate rounded-2xl bg-[#E8FF5A] px-3 text-xs font-semibold text-black">
+                <button onClick={() => setCatFilter(null)} className="fin-press min-h-[44px] max-w-[45%] shrink-0 truncate rounded-2xl bg-[#FFD60A] px-3 text-xs font-semibold text-black">
                   {catFilter} ✕
                 </button>
               )}
@@ -451,9 +455,9 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                 </Empty>
               ) : days.map(([day, list]) => (
                 <div key={day}>
-                  <div className="sticky top-0 z-10 -mx-1 flex items-baseline justify-between bg-[#121215]/95 px-1 pb-1.5 pt-3 backdrop-blur">
-                    <p className="text-xs font-semibold text-zinc-400">{weekdayLabel(list[0].at)}</p>
-                    <p className="fin-num text-xs text-zinc-500">{mode === 'masuk' ? '+' : '−'}{rp(sum(list, r => r.amount))}</p>
+                  <div className="sticky top-0 z-10 -mx-1 flex items-baseline justify-between bg-[#15130C]/90 px-1 pb-1.5 pt-3 backdrop-blur">
+                    <p className="text-xs font-semibold text-[#B8B19D]">{weekdayLabel(list[0].at)}</p>
+                    <p className="fin-num text-xs text-[#8A836F]">{mode === 'masuk' ? '+' : '−'}{rp(sum(list, r => r.amount))}</p>
                   </div>
                   <ul>
                     {list.map(r => {
@@ -462,10 +466,10 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                           <Avatar name={r.title} color={r.color} />
                           <div className="min-w-0 flex-1 text-left">
                             <p className="truncate text-[15px] font-medium">{r.title}</p>
-                            <p className="truncate text-xs text-zinc-400">
+                            <p className="truncate text-xs text-[#B8B19D]">
                               {r.tx ? (
                                 <>
-                                  <span style={r.tx.category ? { color: catColor(r.tx.category) } : undefined} className={r.tx.category ? 'font-medium' : 'text-zinc-500'}>
+                                  <span style={r.tx.category ? { color: catColor(r.tx.category) } : undefined} className={r.tx.category ? 'font-medium' : 'text-[#8A836F]'}>
                                     {saving === r.key ? 'nyimpen…' : r.tx.category || '+ kategori'}
                                   </span>
                                   {r.tx.friends?.friends ? <span className="text-[#FFB86B]">{' · '}talangin {rpShort(r.tx.friends.friends)}</span> : null}
@@ -481,10 +485,10 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                         <li key={r.key}>
                           {r.tx ? (
                             <button onClick={() => setEditing(r.tx!)} aria-label={`Ubah kategori ${r.title}`}
-                              className="fin-press -mx-2 flex min-h-[60px] w-[calc(100%+1rem)] items-center gap-3 rounded-2xl px-2 py-2 hover:bg-white/[0.03]">
+                              className="fin-press mb-2 flex min-h-[64px] w-full items-center gap-3 rounded-[20px] bg-white/[0.07] px-3 py-2.5 hover:bg-white/[0.11]">
                               {content}
                             </button>
-                          ) : <div className="flex min-h-[60px] items-center gap-3 py-2">{content}</div>}
+                          ) : <div className="mb-2 flex min-h-[64px] items-center gap-3 rounded-[20px] bg-white/[0.07] px-3 py-2.5">{content}</div>}
                         </li>
                       );
                     })}
@@ -495,7 +499,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
           </section>
         </div>
 
-        <p className="mt-10 text-center text-[11px] leading-relaxed text-zinc-500">
+        <p className="mt-10 text-center text-[11px] leading-relaxed text-[#8A836F]">
           myBCA dari email BCA, sinkron tiap 2 menit (terakhir {data.lastSyncMs ? `${dayLabel(data.lastSyncMs)} ${timeLabel(data.lastSyncMs)} WIB` : '—'}).
           <br />Masuk & mutasi lengkap dari Sync BCA, atau e-statement (dicocokin ke ringkasan BCA) kalau udah ada.
         </p>
@@ -569,14 +573,17 @@ function HeroCard({ data }: { data: FinanceData }) {
 
   return (
     <div className="fin-rise">
-      <section className="fin-aurora p-5 sm:p-6" aria-label="Saldo">
-        <div className="relative z-[1] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5">
-            <span className="rounded-full bg-black/85 px-2.5 py-1 text-[11px] font-bold tracking-wide text-white">BCA</span>
-            <span className="rounded-full bg-white/55 px-2.5 py-1 text-[11px] font-semibold backdrop-blur">{est ? (live ? 'Asli myBCA' : 'Perkiraan') : 'Belum ada data'}</span>
-          </div>
+      <div className="relative pt-[78px]">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src="/keuangan/siggy-btc.webp" alt="" width={520} height={817} className="fin-siggy right-[66px] top-0 h-[168px] w-auto sm:right-[80px] sm:h-[188px]" />
+      <div className="flex items-stretch gap-2.5">
+      <section className="fin-aurora min-w-0 flex-1 p-5 sm:p-6" aria-label="Saldo">
+        {/* Right side of this row stays empty: Siggy's feet land there. */}
+        <div className="relative z-[1] flex items-center gap-1.5">
+          <span className="text-[15px] font-bold tracking-tight">BCA</span>
+          <span className="rounded-full bg-black/10 px-2.5 py-1 text-[11px] font-semibold">{est ? (live ? 'Asli myBCA' : 'Perkiraan') : 'Belum ada data'}</span>
           <button onClick={toggle} aria-label={masked ? 'Tampilkan saldo' : 'Sembunyikan saldo'} aria-pressed={masked}
-            className="fin-press grid h-11 w-11 place-items-center rounded-full bg-white/45 backdrop-blur hover:bg-white/60">
+            className="fin-press grid h-10 w-10 place-items-center rounded-full bg-black/10 hover:bg-black/15">
             <EyeIcon off={masked} />
           </button>
         </div>
@@ -586,24 +593,26 @@ function HeroCard({ data }: { data: FinanceData }) {
         </p>
         <div className="relative z-[1] mt-5 flex items-end justify-between gap-3">
           <div className="min-w-0 text-[11px] leading-snug text-black/70">
-            <p className={last?.status && last.status !== 'ok' ? 'font-semibold text-[#7A1F00]' : ''}>Sync {lastTxt}</p>
+            <p className={last?.status && last.status !== 'ok' ? 'font-semibold text-[#8A1C00]' : ''}>Sync {lastTxt}</p>
             <p>
               {state === 'sent' ? 'Diminta, halaman ke-refresh sendiri'
-                : state === 'fail' ? <span className="font-semibold text-[#7A1F00]">Gagal minta sync, coba lagi</span>
+                : state === 'fail' ? <span className="font-semibold text-[#8A1C00]">Gagal minta sync, coba lagi</span>
                   : agent?.agentOnline ? 'Agent nyambung' : agent?.lastPollMs ? `Agent terakhir ${dayLabel(agent.lastPollMs)} ${timeLabel(agent.lastPollMs)}` : 'Agent belum nyambung'}
             </p>
           </div>
-          <button onClick={sync} disabled={state === 'busy' || state === 'sent'}
-            className="fin-press flex min-h-[44px] shrink-0 items-center gap-2 rounded-full bg-[#09090B] px-4 text-sm font-semibold text-white disabled:opacity-60">
-            <SyncIcon spin={state === 'busy'} />
-            {state === 'busy' ? 'Minta…' : state === 'sent' ? 'Diminta' : 'Sync BCA'}
-          </button>
         </div>
       </section>
+      <button onClick={sync} disabled={state === 'busy' || state === 'sent'} aria-label="Sync BCA"
+        className="fin-side fin-press flex w-[52px] shrink-0 flex-col items-center justify-center gap-3 py-4 text-sm font-semibold text-white disabled:opacity-60">
+        <span className="v whitespace-nowrap">{state === 'busy' ? 'Minta…' : state === 'sent' ? 'Diminta' : 'Sync BCA'}</span>
+        <span className="grid h-7 w-7 place-items-center rounded-full border-2 border-[#FFD60A] text-[#FFD60A]"><SyncIcon spin={state === 'busy' || state === 'sent'} /></span>
+      </button>
+      </div>
+      </div>
 
       {est && (
         <div className="mt-2 px-1">
-          <button onClick={() => setShowCalc(v => !v)} className="fin-press min-h-[44px] text-xs font-semibold text-zinc-400 hover:text-zinc-200" aria-expanded={showCalc}>
+          <button onClick={() => setShowCalc(v => !v)} className="fin-press min-h-[44px] text-xs font-semibold text-[#B8B19D] hover:text-[#EEE9DA]" aria-expanded={showCalc}>
             {showCalc ? 'Tutup hitungan' : 'Hitungannya'} {showCalc ? '▴' : '▾'}
           </button>
           {showCalc && (
@@ -623,7 +632,7 @@ function HeroCard({ data }: { data: FinanceData }) {
                   ))}
                   {est.siggyIn > 0 && <EstRow label="Tagihan Siggy yang udah dibayar" value={`+${rp(est.siggyIn)}`} tone="in" />}
                   <EstRow label={`Keluar myBCA (${est.outCount} transaksi)`} value={`−${rp(est.out)}`} />
-                  <p className="pt-1 text-xs leading-relaxed text-zinc-500">
+                  <p className="pt-1 text-xs leading-relaxed text-[#8A836F]">
                     Transfer masuk lain belum keliatan, jadi saldo asli biasanya lebih gede. Angka pastinya muncul setelah Sync BCA jalan.
                   </p>
                 </>
@@ -640,12 +649,12 @@ function HeroCard({ data }: { data: FinanceData }) {
 
 function MonthSwitch({ months, month, idx, setMonth }: { months: string[]; month: string; idx: number; setMonth: (k: string) => void }) {
   return (
-    <div className="flex shrink-0 items-center rounded-full border border-white/[0.07] bg-[#121215] p-1">
+    <div className="flex shrink-0 items-center rounded-full border border-white/[0.07] bg-[#15130C] p-1">
       <button aria-label="Bulan sebelumnya" disabled={idx <= 0} onClick={() => setMonth(months[idx - 1])} className="fin-press grid h-9 w-9 place-items-center rounded-full text-lg leading-none hover:bg-white/10 disabled:opacity-25">‹</button>
       <label className="relative">
         <span className="sr-only">Pilih bulan</span>
         <select value={month} onChange={e => setMonth(e.target.value)} className="h-9 max-w-[9.5rem] appearance-none truncate bg-transparent px-1 text-center text-[13px] font-semibold outline-none sm:max-w-none sm:px-2 sm:text-sm">
-          {months.slice().reverse().map(k => <option key={k} value={k} className="bg-[#121215]">{monthLabel(k, true)}</option>)}
+          {months.slice().reverse().map(k => <option key={k} value={k} className="bg-[#15130C]">{monthLabel(k, true)}</option>)}
         </select>
       </label>
       <button aria-label="Bulan berikutnya" disabled={idx >= months.length - 1} onClick={() => setMonth(months[idx + 1])} className="fin-press grid h-9 w-9 place-items-center rounded-full text-lg leading-none hover:bg-white/10 disabled:opacity-25">›</button>
@@ -655,10 +664,10 @@ function MonthSwitch({ months, month, idx, setMonth }: { months: string[]; month
 
 function Segmented<T extends string>({ value, onChange, options, small }: { value: T; onChange: (v: T) => void; options: [T, string][]; small?: boolean }) {
   return (
-    <div role="tablist" className={`flex rounded-full border border-white/[0.06] bg-[#18181C] p-1 ${small ? '' : 'w-full'}`}>
+    <div role="tablist" className={`flex rounded-full border border-white/[0.06] bg-white/[0.07] p-1 ${small ? '' : 'w-full'}`}>
       {options.map(([v, label]) => (
         <button key={v} role="tab" aria-selected={value === v} onClick={() => onChange(v)}
-          className={`fin-press flex-1 whitespace-nowrap rounded-full font-semibold ${small ? 'min-h-[36px] px-3 text-xs' : 'min-h-[42px] px-4 text-sm'} ${value === v ? 'bg-white text-black' : 'text-zinc-400 hover:text-zinc-200'}`}>
+          className={`fin-press flex-1 whitespace-nowrap rounded-full font-semibold ${small ? 'min-h-[36px] px-3 text-xs' : 'min-h-[42px] px-4 text-sm'} ${value === v ? 'bg-white text-black' : 'text-[#B8B19D] hover:text-[#EEE9DA]'}`}>
           {label}
         </button>
       ))}
@@ -688,18 +697,18 @@ function BarChart({ chart, mode, month, onPick }: { chart: { k: string; in: numb
                   {rpShort(v)}
                 </span>
               )}
-              <span className={`block w-full rounded-[10px] transition-[height,opacity] duration-500 ${on ? '' : c.full ? 'bg-[#2A2A31] group-hover:bg-[#34343C]' : 'bg-[#232329] group-hover:bg-[#2E2E35]'}`}
-                style={{ height: `${h}%`, background: on ? (mode === 'keluar' ? 'linear-gradient(180deg,#C9BDFF,#8B7BFF)' : 'linear-gradient(180deg,#B7FFE2,#4FE0B0)') : undefined }} />
+              <span className={`block w-full rounded-[10px] transition-[height,opacity] duration-500 ${on ? '' : c.full ? 'bg-white/[0.14] group-hover:bg-white/[0.2]' : 'bg-white/[0.09] group-hover:bg-white/[0.15]'}`}
+                style={{ height: `${h}%`, background: on ? (mode === 'keluar' ? 'linear-gradient(180deg,#FFE98A,#FFAE00)' : 'linear-gradient(180deg,#B7FFE2,#4FE0B0)') : undefined }} />
             </button>
           );
         })}
       </div>
       <div className="mt-2 flex gap-1.5 sm:gap-2">
         {chart.map(c => (
-          <span key={c.k} className={`min-w-0 flex-1 truncate text-center text-[10px] ${c.k === month ? 'font-semibold text-white' : 'text-zinc-500'}`}>{MONTHS[Number(c.k.slice(5, 7)) - 1]}</span>
+          <span key={c.k} className={`min-w-0 flex-1 truncate text-center text-[10px] ${c.k === month ? 'font-semibold text-white' : 'text-[#8A836F]'}`}>{MONTHS[Number(c.k.slice(5, 7)) - 1]}</span>
         ))}
       </div>
-      {chart.some(c => !c.full) && <p className="mt-3 text-[11px] text-zinc-500">Bulan tanpa e-statement pakai mutasi live/email, angkanya bisa belum lengkap.</p>}
+      {chart.some(c => !c.full) && <p className="mt-3 text-[11px] text-[#8A836F]">Bulan tanpa e-statement pakai mutasi live/email, angkanya bisa belum lengkap.</p>}
     </div>
   );
 }
@@ -712,7 +721,7 @@ function Donut({ parts, total }: { parts: { label: string; value: number; color:
   return (
     <div className="mt-4 flex items-center gap-5">
       <svg viewBox="0 0 140 140" className="h-[124px] w-[124px] shrink-0 -rotate-90" role="img" aria-label="Komposisi pengeluaran per kategori">
-        <circle cx="70" cy="70" r={R} fill="none" stroke="#1F1F24" strokeWidth="16" />
+        <circle cx="70" cy="70" r={R} fill="none" stroke="rgba(255,230,150,.12)" strokeWidth="16" />
         {parts.map(p => {
           const len = total ? (p.value / total) * C : 0;
           const seg = (
@@ -724,11 +733,11 @@ function Donut({ parts, total }: { parts: { label: string; value: number; color:
         })}
       </svg>
       <div className="min-w-0">
-        <p className="text-[11px] text-zinc-400">Total myBCA</p>
+        <p className="text-[11px] text-[#B8B19D]">Total myBCA</p>
         <p className="fin-num text-xl font-semibold">{rp(total)}</p>
         <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
           {parts.slice(0, 6).map(p => (
-            <li key={p.label} className="flex min-w-0 items-center gap-1.5 text-[11px] text-zinc-400">
+            <li key={p.label} className="flex min-w-0 items-center gap-1.5 text-[11px] text-[#B8B19D]">
               <i className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: p.color }} />
               <span className="max-w-[7rem] truncate">{p.label}</span>
             </li>
@@ -743,14 +752,14 @@ function CategoryTile({ name, count, value, own, color, budget, active, onClick 
   const mine = own ?? value;
   return (
     <button onClick={onClick} aria-pressed={active}
-      className={`fin-tile fin-press min-h-[92px] min-w-0 p-3.5 text-left ${active ? '!border-[#E8FF5A] bg-[#1E1E14]' : 'hover:bg-[#1D1D22]'}`}>
+      className={`fin-tile fin-press min-h-[92px] min-w-0 p-3.5 text-left ${active ? '!border-[#FFD60A] bg-[#2B2610]' : 'hover:bg-[#1D1D22]'}`}>
       <div className="flex items-center gap-1.5">
         <i className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
-        <span className={`truncate text-xs ${name === UNCAT ? 'text-zinc-500' : 'text-zinc-300'}`}>{name}</span>
+        <span className={`truncate text-xs ${name === UNCAT ? 'text-[#8A836F]' : 'text-[#D9D3C1]'}`}>{name}</span>
       </div>
       <p className="fin-num mt-2 truncate text-lg font-semibold">{rp(value)}</p>
-      {mine < value && <p className="fin-num truncate text-[11px] text-zinc-400">lu sendiri {rp(mine)}</p>}
-      <p className="text-[11px] text-zinc-500">{count} transaksi{budget ? ` · ${Math.round((mine / budget) * 100)}% budget` : ''}</p>
+      {mine < value && <p className="fin-num truncate text-[11px] text-[#B8B19D]">lu sendiri {rp(mine)}</p>}
+      <p className="text-[11px] text-[#8A836F]">{count} transaksi{budget ? ` · ${Math.round((mine / budget) * 100)}% budget` : ''}</p>
       {budget ? <Meter value={mine} max={budget} color={color} className="mt-2" /> : null}
     </button>
   );
@@ -768,24 +777,24 @@ function CategorySheet({ tx, options, color, onCancel, onSave }: { tx: Tx; optio
   }, [onCancel]);
   const shown = options.filter(o => !v.trim() || o.includes(v.trim().toLowerCase())).slice(0, 18);
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-6" onClick={onCancel} role="dialog" aria-modal="true" aria-label="Ubah kategori">
-      <div className="fin-sheet w-full max-w-md rounded-t-[28px] border border-white/[0.08] bg-[#141418] p-5 sm:rounded-[28px]"
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-6" onClick={onCancel} role="dialog" aria-modal="true" aria-label="Ubah kategori">
+      <div className="fin-sheet w-full max-w-md rounded-t-[28px] border border-white/[0.08] bg-[#17150D] p-5 sm:rounded-[28px]"
         style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }} onClick={e => e.stopPropagation()}>
         <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/20 sm:hidden" />
-        <p className="text-xs text-zinc-400">{dayLabel(tx.at)} {timeLabel(tx.at)} · {tx.type}</p>
+        <p className="text-xs text-[#B8B19D]">{dayLabel(tx.at)} {timeLabel(tx.at)} · {tx.type}</p>
         <div className="mt-1 flex items-baseline justify-between gap-3">
           <p className="min-w-0 truncate text-lg font-semibold">{tx.payee}</p>
           <p className="fin-num shrink-0 text-lg font-semibold">−{rp(tx.amount)}</p>
         </div>
         <form className="mt-4" onSubmit={e => { e.preventDefault(); onSave(v); }}>
-          <label className="text-xs font-medium text-zinc-400" htmlFor="fin-cat">Kategori</label>
+          <label className="text-xs font-medium text-[#B8B19D]" htmlFor="fin-cat">Kategori</label>
           <input id="fin-cat" ref={input} value={v} onChange={e => setV(e.target.value)} maxLength={40} placeholder="mis. makan, transport" autoComplete="off"
-            className="mt-1.5 min-h-[48px] w-full rounded-2xl border border-white/[0.08] bg-[#1C1C21] px-4 text-base outline-none focus:border-[#B9A6FF]/70" />
+            className="mt-1.5 min-h-[48px] w-full rounded-2xl border border-white/[0.08] bg-white/[0.07] px-4 text-base outline-none focus:border-[#FFD23F]/70" />
           {shown.length > 0 && (
             <div className="mt-3 flex max-h-40 flex-wrap gap-2 overflow-y-auto">
               {shown.map(o => (
                 <button type="button" key={o} onClick={() => onSave(o)}
-                  className={`fin-press min-h-[40px] rounded-full border px-3.5 text-sm ${o === tx.category ? 'border-[#E8FF5A] text-white' : 'border-white/[0.08] text-zinc-300'}`}
+                  className={`fin-press min-h-[40px] rounded-full border px-3.5 text-sm ${o === tx.category ? 'border-[#FFD60A] text-white' : 'border-white/[0.08] text-[#D9D3C1]'}`}
                   style={{ background: `${color(o)}1F` }}>
                   <i className="mr-1.5 inline-block h-2 w-2 rounded-full align-middle" style={{ background: color(o) }} />{o}
                 </button>
@@ -797,10 +806,10 @@ function CategorySheet({ tx, options, color, onCancel, onSave }: { tx: Tx; optio
               Talangin temen {rp(tx.friends.friends)} ({tx.friends.bills.map(b => b.title).join(', ')}), bagian lu {rp(tx.amount - tx.friends.friends)}.
             </p>
           ) : null}
-          <p className="mt-3 text-[11px] leading-relaxed text-zinc-500">Transaksi lain ke {tx.payee} yang belum ada kategorinya ikut pindah.</p>
+          <p className="mt-3 text-[11px] leading-relaxed text-[#8A836F]">Transaksi lain ke {tx.payee} yang belum ada kategorinya ikut pindah.</p>
           <div className="mt-4 grid grid-cols-[1fr_1fr_1.4fr] gap-2">
-            <button type="button" onClick={onCancel} className="fin-press min-h-[50px] rounded-2xl bg-[#1F1F24] text-sm font-semibold">Batal</button>
-            <button type="button" onClick={() => onSave('')} disabled={!tx.category} className="fin-press min-h-[50px] rounded-2xl bg-[#1F1F24] text-sm font-semibold text-zinc-300 disabled:opacity-40">Kosongin</button>
+            <button type="button" onClick={onCancel} className="fin-press min-h-[50px] rounded-2xl bg-white/[0.1] text-sm font-semibold">Batal</button>
+            <button type="button" onClick={() => onSave('')} disabled={!tx.category} className="fin-press min-h-[50px] rounded-2xl bg-white/[0.1] text-sm font-semibold text-[#D9D3C1] disabled:opacity-40">Kosongin</button>
             <button type="submit" className="fin-press min-h-[50px] rounded-2xl bg-white text-sm font-semibold text-black">Simpan</button>
           </div>
         </form>
@@ -828,13 +837,13 @@ function BudgetRow({ name, spent, budget, color, onClick }: { name: string; spen
           <i className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
           <span className="truncate">{name}</span>
         </span>
-        <span className="fin-num shrink-0 text-xs text-zinc-400">
+        <span className="fin-num shrink-0 text-xs text-[#B8B19D]">
           {budget ? (
             <>
-              <span className={left < 0 ? 'font-semibold text-[#FF8A8A]' : 'text-zinc-200'}>{rpShort(spent)}</span> / {rpShort(budget)}
-              <span className={`ml-2 ${left < 0 ? 'text-[#FF8A8A]' : 'text-zinc-500'}`}>{left < 0 ? `lewat ${rpShort(-left)}` : `sisa ${rpShort(left)}`}</span>
+              <span className={left < 0 ? 'font-semibold text-[#FF8A8A]' : 'text-[#EEE9DA]'}>{rpShort(spent)}</span> / {rpShort(budget)}
+              <span className={`ml-2 ${left < 0 ? 'text-[#FF8A8A]' : 'text-[#8A836F]'}`}>{left < 0 ? `lewat ${rpShort(-left)}` : `sisa ${rpShort(left)}`}</span>
             </>
-          ) : <><span className="text-zinc-200">{rpShort(spent)}</span><span className="ml-2 text-[#E8FF5A]">+ budget</span></>}
+          ) : <><span className="text-[#EEE9DA]">{rpShort(spent)}</span><span className="ml-2 text-[#FFD60A]">+ budget</span></>}
         </span>
       </div>
       {budget ? <Meter value={spent} max={budget} color={color} className="mt-2" /> : null}
@@ -845,9 +854,9 @@ function BudgetRow({ name, spent, budget, color, onClick }: { name: string; spen
 function Stat({ label, value, note }: { label: string; value: string; note?: string }) {
   return (
     <div className="fin-tile min-w-0 p-3">
-      <p className="truncate text-[11px] text-zinc-400">{label}</p>
+      <p className="truncate text-[11px] text-[#B8B19D]">{label}</p>
       <p className="fin-num mt-1 truncate text-base font-semibold">{value}</p>
-      {note && <p className="fin-num truncate text-[11px] text-zinc-500">{note}</p>}
+      {note && <p className="fin-num truncate text-[11px] text-[#8A836F]">{note}</p>}
     </div>
   );
 }
@@ -865,13 +874,13 @@ function TrendChart({ cur, prev, today }: { cur: number[]; prev: number[]; today
     <svg viewBox={`0 0 ${W} ${H}`} className="mt-4 h-32 w-full" preserveAspectRatio="none" role="img" aria-label="Pengeluaran kumulatif per hari, bulan ini dibanding bulan lalu">
       <defs>
         <linearGradient id="fin-trend" x1="0" x2="0" y1="0" y2="1">
-          <stop offset="0" stopColor="#B9A6FF" stopOpacity=".35" /><stop offset="1" stopColor="#B9A6FF" stopOpacity="0" />
+          <stop offset="0" stopColor="#FFD23F" stopOpacity=".35" /><stop offset="1" stopColor="#FFD23F" stopOpacity="0" />
         </linearGradient>
       </defs>
       {[0.25, 0.5, 0.75].map(f => <line key={f} x1={P} x2={W - P} y1={y(max * f)} y2={y(max * f)} stroke="rgba(255,255,255,.05)" vectorEffect="non-scaling-stroke" />)}
       <path d={path(prev)} fill="none" stroke="#52525B" strokeWidth="1.5" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
       {last >= 0 && <path d={`${path(shown)} L${x(last).toFixed(1)},${H - P} L${x(0).toFixed(1)},${H - P} Z`} fill="url(#fin-trend)" />}
-      <path d={path(shown)} fill="none" stroke="#B9A6FF" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+      <path d={path(shown)} fill="none" stroke="#FFD23F" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
     </svg>
   );
 }
@@ -888,18 +897,18 @@ function BudgetSheet({ category, options, current, spent, color, onCancel, onSav
   }, [onCancel]);
   const amount = Number(v.replace(/\D/g, '')) || 0;
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-6" onClick={onCancel} role="dialog" aria-modal="true" aria-label="Atur budget">
-      <div className="fin-sheet w-full max-w-md rounded-t-[28px] border border-white/[0.08] bg-[#141418] p-5 sm:rounded-[28px]"
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-6" onClick={onCancel} role="dialog" aria-modal="true" aria-label="Atur budget">
+      <div className="fin-sheet w-full max-w-md rounded-t-[28px] border border-white/[0.08] bg-[#17150D] p-5 sm:rounded-[28px]"
         style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 20px)' }} onClick={e => e.stopPropagation()}>
         <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/20 sm:hidden" />
-        <p className="text-xs text-zinc-400">Budget per bulan</p>
+        <p className="text-xs text-[#B8B19D]">Budget per bulan</p>
         {category ? (
           <p className="mt-1 flex items-center gap-2 text-lg font-semibold"><i className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: color(category) }} />{category}</p>
         ) : (
           <div className="mt-2 flex max-h-36 flex-wrap gap-2 overflow-y-auto">
             {options.map(o => (
               <button type="button" key={o} onClick={() => setC(o)}
-                className={`fin-press min-h-[40px] rounded-full border px-3.5 text-sm ${o === c ? 'border-[#E8FF5A] text-white' : 'border-white/[0.08] text-zinc-300'}`}
+                className={`fin-press min-h-[40px] rounded-full border px-3.5 text-sm ${o === c ? 'border-[#FFD60A] text-white' : 'border-white/[0.08] text-[#D9D3C1]'}`}
                 style={{ background: `${color(o)}1F` }}>
                 <i className="mr-1.5 inline-block h-2 w-2 rounded-full align-middle" style={{ background: color(o) }} />{o}
               </button>
@@ -907,16 +916,16 @@ function BudgetSheet({ category, options, current, spent, color, onCancel, onSav
           </div>
         )}
         <form className="mt-4" onSubmit={e => { e.preventDefault(); if (c) onSave(c, amount || null); }}>
-          <label className="text-xs font-medium text-zinc-400" htmlFor="fin-budget">Batas</label>
-          <div className="mt-1.5 flex min-h-[48px] items-center rounded-2xl border border-white/[0.08] bg-[#1C1C21] px-4 focus-within:border-[#B9A6FF]/70">
-            <span className="text-zinc-500">Rp</span>
+          <label className="text-xs font-medium text-[#B8B19D]" htmlFor="fin-budget">Batas</label>
+          <div className="mt-1.5 flex min-h-[48px] items-center rounded-2xl border border-white/[0.08] bg-white/[0.07] px-4 focus-within:border-[#FFD23F]/70">
+            <span className="text-[#8A836F]">Rp</span>
             <input id="fin-budget" value={amount ? amount.toLocaleString('id-ID') : ''} onChange={e => setV(e.target.value)} inputMode="numeric" placeholder="1.500.000" autoComplete="off" autoFocus
               className="fin-num min-w-0 flex-1 bg-transparent px-2 text-base outline-none" />
           </div>
-          {spent > 0 && <p className="mt-2 text-[11px] text-zinc-500">Bulan ini udah keluar {rp(spent)}.</p>}
+          {spent > 0 && <p className="mt-2 text-[11px] text-[#8A836F]">Bulan ini udah keluar {rp(spent)}.</p>}
           <div className="mt-4 grid grid-cols-[1fr_1fr_1.4fr] gap-2">
-            <button type="button" onClick={onCancel} className="fin-press min-h-[50px] rounded-2xl bg-[#1F1F24] text-sm font-semibold">Batal</button>
-            <button type="button" onClick={() => c && onSave(c, null)} disabled={!current} className="fin-press min-h-[50px] rounded-2xl bg-[#1F1F24] text-sm font-semibold text-zinc-300 disabled:opacity-40">Hapus</button>
+            <button type="button" onClick={onCancel} className="fin-press min-h-[50px] rounded-2xl bg-white/[0.1] text-sm font-semibold">Batal</button>
+            <button type="button" onClick={() => c && onSave(c, null)} disabled={!current} className="fin-press min-h-[50px] rounded-2xl bg-white/[0.1] text-sm font-semibold text-[#D9D3C1] disabled:opacity-40">Hapus</button>
             <button type="submit" disabled={!c || !amount} className="fin-press min-h-[50px] rounded-2xl bg-white text-sm font-semibold text-black disabled:opacity-40">Simpan</button>
           </div>
         </form>
@@ -926,13 +935,13 @@ function BudgetSheet({ category, options, current, spent, color, onCancel, onSav
 }
 
 function Empty({ children }: { children: React.ReactNode }) {
-  return <p className="mt-4 text-sm leading-relaxed text-zinc-400">{children}</p>;
+  return <p className="mt-4 text-sm leading-relaxed text-[#B8B19D]">{children}</p>;
 }
 
 function EstRow({ label, value, tone }: { label: string; value: string; tone?: 'in' }) {
   return (
     <div className="flex items-baseline justify-between gap-4">
-      <dt className="min-w-0 text-zinc-400">{label}</dt>
+      <dt className="min-w-0 text-[#B8B19D]">{label}</dt>
       <dd className={`fin-num shrink-0 ${tone === 'in' ? 'text-[#7DF9C6]' : ''}`}>{value}</dd>
     </div>
   );
@@ -940,8 +949,8 @@ function EstRow({ label, value, tone }: { label: string; value: string; tone?: '
 
 function Avatar({ name, color }: { name: string; color: string }) {
   return (
-    <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[15px] font-bold"
-      style={{ background: `${color}22`, color, boxShadow: `inset 0 0 0 1px ${color}38` }} aria-hidden>
+    <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] text-[15px] font-bold"
+      style={{ background: 'rgba(255,225,140,0.09)', color, boxShadow: 'inset 0 0 0 1px rgba(255,225,140,0.10)' }} aria-hidden>
       {(name.trim().replace(/^(PT|CV)\.?\s+/i, '')[0] || '?').toUpperCase()}
     </span>
   );
