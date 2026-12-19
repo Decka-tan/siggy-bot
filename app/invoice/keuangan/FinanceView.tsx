@@ -42,6 +42,7 @@ const UNCAT = 'belum dikategoriin';
 // "0912/FTSCY/WS95051 45000.00 ALICE" -> "0912/FTSCY/WS95051", "TGL: 0912 QR 123 12000.00TOKO" -> "TGL: 0912 QR 123".
 const shortDesc = (d: string) => (d || '').replace(/\s+\d[\d.,]*\.\d{2}.*$/, '').trim();
 const HIDE_KEY = 'siggy-keuangan-hide-balance';
+const STUCK_MS = 2 * 3600 * 1000;
 
 // Siggy yellow: black + BTC-jersey yellow. Layout after Purrweb's "Finance Manager" shot (Dribbble 21892643).
 const FIN_CSS = `
@@ -568,7 +569,15 @@ function HeroCard({ data }: { data: FinanceData }) {
   }
   const agent = data.liveSync;
   const masked = hidden !== false;
-  const lastTxt = last ? `${dayLabel(last.at)} ${timeLabel(last.at)} · ${SYNC_STATUS[last.status] || last.status}` : 'belum pernah sync';
+  // A failed attempt right after a good one is a blip (myBCA asking to log in again, the bot restarting):
+  // the agent retries by itself, so keep showing the last good sync. Only a failure that lasts
+  // past STUCK_MS is worth a warning.
+  const okAt = last ? (last.status === 'ok' ? last.at : last.okAt ?? null) : null;
+  const stuck = !!last && last.status !== 'ok' && Date.now() - (last.failingSince ?? last.at) > STUCK_MS;
+  const lastTxt = !last ? 'belum pernah sync'
+    : !stuck && okAt ? `${dayLabel(okAt)} ${timeLabel(okAt)} · berhasil`
+      : stuck ? `macet sejak ${dayLabel(last.failingSince ?? last.at)} ${timeLabel(last.failingSince ?? last.at)}, Siggy coba terus`
+        : `${dayLabel(last.at)} ${timeLabel(last.at)} · ${SYNC_STATUS[last.status] || last.status}`;
 
   return (
     <div className="fin-rise">
@@ -589,7 +598,7 @@ function HeroCard({ data }: { data: FinanceData }) {
         </p>
         <div className="mt-4 flex items-end justify-between gap-3">
           <div className="min-w-0 text-xs font-medium leading-snug text-[#141000]/85">
-            <p className={last?.status && last.status !== 'ok' ? 'font-semibold text-[#8A1C00]' : ''}>Sync {lastTxt}</p>
+            <p className={stuck ? 'font-semibold text-[#8A1C00]' : ''}>Sync {lastTxt}</p>
             <p>
               {state === 'sent' ? 'Diminta, halaman ke-refresh sendiri'
                 : state === 'fail' ? <span className="font-semibold text-[#8A1C00]">Gagal minta sync, coba lagi</span>

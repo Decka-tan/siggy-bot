@@ -800,7 +800,7 @@ function ingestLiveStatement(payload, { nowMs = Date.now() } = {}) {
     else if (parsed.balance != null) live.balance = { amount: parsed.balance, at: nowMs, source: 'statement' };
     if (account4) live.account4 = account4;
     ledger.live = live;
-    ledger.lastLiveSync = { at: nowMs, status: 'ok', added: added.length, total: rows.length, invalid: parsed.invalid, start, end, hasBalance: hasApiBal, message: null };
+    ledger.lastLiveSync = { at: nowMs, status: 'ok', okAt: nowMs, failingSince: null, added: added.length, total: rows.length, invalid: parsed.invalid, start, end, hasBalance: hasApiBal, message: null };
     return { added, total: rows.length, invalid: parsed.invalid, balance: hasApiBal ? apiBal : parsed.balance, hasBalance: hasApiBal, window: { start, end } };
   });
   if (!result.error) scheduleAiCategories();
@@ -811,7 +811,12 @@ function ingestLiveStatement(payload, { nowMs = Date.now() } = {}) {
 function recordLiveSyncStatus(status, message, nowMs = Date.now()) {
   const msg = typeof message === 'string' ? message.replace(/[^\x20-\x7E]/g, '').slice(0, 160) : null;
   return updateLedger((ledger) => {
-    ledger.lastLiveSync = { ...(ledger.lastLiveSync || {}), at: nowMs, status, added: 0, message: msg || null };
+    const prev = ledger.lastLiveSync || {};
+    // okAt: last sync that brought data (older ledgers: the previous ok attempt).
+    // failingSince: first failure after it, so the page can tell a blip from a stuck agent.
+    const okAt = prev.okAt ?? (prev.status === 'ok' ? prev.at : null);
+    const failingSince = prev.status === 'ok' || !prev.failingSince ? nowMs : prev.failingSince;
+    ledger.lastLiveSync = { ...prev, at: nowMs, status, okAt, failingSince, added: 0, message: msg || null };
     return ledger.lastLiveSync;
   });
 }

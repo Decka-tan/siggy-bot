@@ -167,6 +167,20 @@ test('login_required / error are recorded without touching rows', () => {
   assert.equal(l.live.rows.length, 1);
 });
 
+test('failed syncs keep the last good time and when the failing started', () => {
+  fin.ingestLiveStatement(apiPayload([R('08/12', 'C', 1000, 'X')]), { nowMs: NOW });
+  fin.recordLiveSyncStatus('error', 'auto-login failed', NOW + 600e3);
+  fin.recordLiveSyncStatus('error', 'auto-login failed', NOW + 1200e3);
+  let l = fin.loadLedger().lastLiveSync;
+  assert.equal(l.okAt, NOW);
+  assert.equal(l.failingSince, NOW + 600e3);
+  assert.equal(l.at, NOW + 1200e3);
+  fin.ingestLiveStatement(apiPayload([R('08/12', 'C', 1000, 'X')]), { nowMs: NOW + 1800e3 });
+  l = fin.loadLedger().lastLiveSync;
+  assert.equal(l.okAt, NOW + 1800e3);
+  assert.equal(l.failingSince, null);
+});
+
 // Shape of the real inquiryAccountStatement answer (keys only; values invented).
 const realShape = (rows, start = '2026-12-01', end = '2026-12-09') => ({
   status: 'ok', start, end, account4: '0000',
