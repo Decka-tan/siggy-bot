@@ -416,20 +416,37 @@ function HeroCard({ data }: { data: FinanceData }) {
     setHidden(next);
     try { localStorage.setItem(HIDE_KEY, next ? '1' : '0'); } catch { /* private mode */ }
   };
+  const last = data.lastLiveSync;
+  // After "Sync BCA": re-read the page every 3 s until a newer sync shows up (or 90 s pass).
+  const waitFrom = useRef<string | number | null | undefined>(undefined);
+  const poll = useRef<{ timer?: ReturnType<typeof setInterval>; stop?: ReturnType<typeof setTimeout> }>({});
+  const stopPolling = () => {
+    clearInterval(poll.current.timer);
+    clearTimeout(poll.current.stop);
+    poll.current = {};
+    waitFrom.current = undefined;
+  };
+  useEffect(() => stopPolling, []);
+  useEffect(() => {
+    if (waitFrom.current !== undefined && (last?.at ?? null) !== waitFrom.current) {
+      stopPolling();
+      setState('idle');
+    }
+  }, [last?.at]);
   async function sync() {
     setState('busy');
     try {
       const res = await fetch('/invoice/keuangan/sync', { method: 'POST' });
       if (!res.ok) throw new Error(String(res.status));
       setState('sent');
-      // The agent picks it up within seconds; read the page again twice.
-      setTimeout(() => router.refresh(), 20_000);
-      setTimeout(() => { router.refresh(); setState('idle'); }, 75_000);
+      stopPolling();
+      waitFrom.current = last?.at ?? null;
+      poll.current.timer = setInterval(() => router.refresh(), 3_000);
+      poll.current.stop = setTimeout(() => { stopPolling(); router.refresh(); setState('idle'); }, 90_000);
     } catch {
       setState('fail');
     }
   }
-  const last = data.lastLiveSync;
   const agent = data.liveSync;
   const masked = hidden !== false;
   const lastTxt = last ? `${dayLabel(last.at)} ${timeLabel(last.at)} · ${SYNC_STATUS[last.status] || last.status}` : 'belum pernah sync';
