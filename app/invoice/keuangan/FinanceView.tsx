@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { Bill, FinanceData, Statement, StRow, Tx } from './lib';
+import { TAB_ICONS } from './tab-icons';
 
 // WIB helpers. Every timestamp is epoch ms; shift by +7h and read UTC fields.
 const WIB = 7 * 3600 * 1000;
@@ -48,8 +49,8 @@ const STUCK_MS = 2 * 3600 * 1000;
 const FIN_CSS = `
 html, body { background-color: #0B0A07 !important; }
 .fin-root { min-height: 100dvh; color: #FBF8EE; background: #0B0A07; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
-  padding: calc(env(safe-area-inset-top) + 12px) max(16px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 32px) max(16px, env(safe-area-inset-left));
-  -webkit-tap-highlight-color: transparent; overflow-x: hidden; letter-spacing: -0.01em; }
+  padding: calc(env(safe-area-inset-top) + 12px) max(16px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 112px) max(16px, env(safe-area-inset-left));
+  -webkit-tap-highlight-color: transparent; overflow-x: clip; letter-spacing: -0.01em; }
 .fin-root::before { content: ''; position: fixed; inset: 0 0 auto 0; height: env(safe-area-inset-top); background: #0B0A07; z-index: 40; pointer-events: none; }
 .fin-root h2 { letter-spacing: -0.02em; }
 .fin-card { background: rgba(255,232,160,0.045); border: 1px solid rgba(255,220,120,0.10); border-radius: 24px; }
@@ -63,19 +64,27 @@ html, body { background-color: #0B0A07 !important; }
 .fin-num { font-variant-numeric: tabular-nums; letter-spacing: -0.03em; }
 .fin-press { transition: transform 160ms cubic-bezier(.23,1,.32,1), background-color 150ms ease, opacity 150ms ease; touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .fin-press:active { transform: scale(0.97); }
-.fin-rise { animation: finRise .3s cubic-bezier(.23,1,.32,1) both; }
-@keyframes finRise { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
+.fin-tabbar { position: fixed; z-index: 30; left: 0; right: 0; margin: 0 auto; bottom: max(12px, calc(env(safe-area-inset-bottom) - 12px)); width: min(400px, calc(100% - 32px)); padding: 4px; border-radius: 999px;
+  background: rgba(30,27,18,.78); -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(255,236,170,.14); box-shadow: 0 10px 30px rgba(0,0,0,.45); }
+.fin-tabbar-row { position: relative; display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
+/* The pill slides with a transition, so a second tap mid-slide redirects it from where it is. */
+.fin-tabbar-pill { position: absolute; inset: 0 auto 0 0; width: calc(100% / var(--n)); transform: translateX(calc(var(--i) * 100%)); border-radius: 999px; background: rgba(255,214,10,.15); transition: transform .36s cubic-bezier(.22,1,.36,1); }
+.fin-tab:focus-visible { outline: 2px solid #FFD60A; outline-offset: -2px; }
 .fin-sheet { animation: finSheet .28s cubic-bezier(.2,.8,.2,1) both; }
 @keyframes finSheet { from { transform: translateY(24px); opacity: 0 } to { transform: none; opacity: 1 } }
 .fin-scroll::-webkit-scrollbar { width: 6px } .fin-scroll::-webkit-scrollbar-thumb { background: rgba(255,230,150,.2); border-radius: 9px }
-@media (prefers-reduced-motion: reduce) { .fin-rise, .fin-sheet { animation: none } .fin-press { transition: none } }
+@media (prefers-reduced-motion: reduce) { .fin-sheet { animation: none } .fin-press, .fin-tabbar-pill { transition: none } }
 /* apple-design: small text gets slight positive tracking, big numbers negative; solid surfaces when the user asks for less transparency */
 .fin-root .text-\[11px\], .fin-root .text-xs { letter-spacing: 0.01em; }
-@media (prefers-reduced-transparency: reduce) { .fin-card, .fin-tile, .fin-side { background: #1A1810; backdrop-filter: none; } }
-@media (prefers-contrast: more) { .fin-card, .fin-tile, .fin-side { border-color: rgba(255,214,10,.45); } }
+@media (prefers-reduced-transparency: reduce) { .fin-card, .fin-tile, .fin-side { background: #1A1810; backdrop-filter: none; } .fin-tabbar { background: #1E1B12; -webkit-backdrop-filter: none; backdrop-filter: none; } }
+@media (prefers-contrast: more) { .fin-card, .fin-tile, .fin-side, .fin-tabbar { border-color: rgba(255,214,10,.45); } }
 `;
 
 type Mode = 'keluar' | 'masuk';
+type Tab = keyof typeof TAB_ICONS;
+const TABS: [Tab, string][] = [['ringkasan', 'Ringkasan'], ['transaksi', 'Transaksi'], ['budget', 'Budget'], ['tagihan', 'Tagihan']];
+const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 type Row = { key: string; at: number; title: string; sub: string; amount: number; dir: 'in' | 'out'; tx?: Tx; color: string };
 
 export default function FinanceView({ data }: { data: FinanceData }) {
@@ -118,10 +127,32 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   const [editing, setEditing] = useState<Tx | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [allBills, setAllBills] = useState(false);
   const [budgets, setBudgets] = useState<Record<string, number>>(() => data.budgets ?? {});
   const [budgetFor, setBudgetFor] = useState<string | null>(null);
-  const listRef = useRef<HTMLElement>(null);
+
+  // One screen per tab. From 1024px the transaction list has its own column, so it needs no tab there.
+  const [tabState, setTab] = useState<Tab>('ringkasan');
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const on = () => setWide(mq.matches);
+    on(); mq.addEventListener('change', on);
+    const fromHash = window.location.hash.slice(1);
+    if (TABS.some(([t]) => t === fromHash)) setTab(fromHash as Tab);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  const tabs = wide ? TABS.filter(([t]) => t !== 'transaksi') : TABS;
+  const tab: Tab = wide && tabState === 'transaksi' ? 'ringkasan' : tabState;
+  // Like iOS: each tab keeps its own scroll position, and tapping the open tab goes back to its top.
+  const scrolls = useRef<Partial<Record<Tab, number>>>({});
+  const goTab = (t: Tab, top = false) => {
+    if (t === tab) { window.scrollTo({ top: 0, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); return; }
+    scrolls.current[tab] = window.scrollY;
+    if (top) scrolls.current[t] = 0;
+    setTab(t);
+    window.history.replaceState(window.history.state, '', `#${t}`);
+  };
+  useIsoLayoutEffect(() => { window.scrollTo(0, scrolls.current[tab] ?? 0); }, [tab]);
 
   const st = statements[month] ?? liveByMonth[month];
   const stLive = !statements[month] && !!st;
@@ -262,10 +293,12 @@ export default function FinanceView({ data }: { data: FinanceData }) {
 
   const idx = months.indexOf(month);
   const pickMode = (m: Mode) => { setMode(m); setCatFilter(null); if (m === 'masuk') setListKind('mutasi'); else setListKind('mybca'); };
-  const pickFilter = (k: string) => {
-    setCatFilter(catFilter === k ? null : k);
-    if (mode === 'keluar') setListKind('mybca');
-    if (window.matchMedia('(max-width: 1023px)').matches) listRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const pickFilter = (k: string, m: Mode) => {
+    const off = catFilter === k && mode === m;
+    setMode(m);
+    setListKind(m === 'keluar' ? 'mybca' : 'mutasi');
+    setCatFilter(off ? null : k);
+    if (!off && !wide) goTab('transaksi', true);
   };
   const net = inSum == null ? null : inSum - outSum;
   const totalNote = mode === 'keluar'
@@ -288,12 +321,15 @@ export default function FinanceView({ data }: { data: FinanceData }) {
           <MonthSwitch months={months} month={month} idx={idx} setMonth={setMonth} />
         </header>
 
+        {error && <p role="alert" className="mt-4 rounded-xl bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
+
         <div className="mt-5 grid grid-cols-1 gap-5 lg:mt-7 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-6">
           {/* LEFT: balance, analytics, categories, Siggy bills */}
-          <div className="min-w-0 space-y-5">
-            <HeroCard data={data} />
+          <div className={`min-w-0 space-y-5 ${tab === 'transaksi' ? 'hidden' : ''}`}>
+            {/* Hidden, not unmounted: a running sync keeps polling while another tab is open. */}
+            <div hidden={tab !== 'ringkasan'}><HeroCard data={data} /></div>
 
-            <section className="fin-card p-4 sm:p-5" aria-label="Ringkasan bulan">
+            <section hidden={tab !== 'ringkasan'} className="fin-card p-4 sm:p-5" aria-label="Ringkasan bulan">
               <Segmented<Mode> value={mode} onChange={pickMode} options={[['keluar', 'Keluar'], ['masuk', 'Masuk']]} />
               <div className="mt-5 flex items-end justify-between gap-3">
                 <div className="min-w-0">
@@ -322,7 +358,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
               <BarChart chart={chart} mode={mode} month={month} onPick={setMonth} />
             </section>
 
-            {mode === 'keluar' && trend.today > 0 && (
+            {tab === 'ringkasan' && mode === 'keluar' && trend.today > 0 && (
               <section className="fin-card p-4 sm:p-5" aria-label="Tren harian">
                 <div className="flex items-baseline justify-between gap-3">
                   <h2 className="text-[15px] font-semibold">Tren harian</h2>
@@ -343,7 +379,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
               </section>
             )}
 
-            {mode === 'keluar' && (
+            {tab === 'budget' && (
               <section className="fin-card p-4 sm:p-5" aria-label="Budget">
                 <div className="flex items-baseline justify-between gap-3">
                   <h2 className="text-[15px] font-semibold">Budget bulanan</h2>
@@ -363,34 +399,43 @@ export default function FinanceView({ data }: { data: FinanceData }) {
               </section>
             )}
 
-            {/* Categories (keluar) or senders (masuk) */}
-            <section className="fin-card p-4 sm:p-5">
-              <div className="flex items-baseline justify-between gap-3">
-                <h2 className="text-[15px] font-semibold">{mode === 'keluar' ? 'Per kategori' : 'Masuk dari'}</h2>
-                <p className="text-[11px] text-[#8A836F]">{mode === 'keluar' ? 'Transaksi myBCA · ketuk buat nyaring' : stLive ? 'Mutasi myBCA live' : st ? 'E-statement' : 'Tagihan Siggy'}</p>
-              </div>
-              {mode === 'keluar' ? (
-                byCat.length === 0 ? <Empty>Belum ada transaksi bulan ini.</Empty> : (
+            {tab === 'budget' && (
+              <section className="fin-card p-4 sm:p-5" aria-label="Per kategori">
+                <div className="flex items-baseline justify-between gap-3">
+                  <h2 className="text-[15px] font-semibold">Per kategori</h2>
+                  <p className="text-[11px] text-[#8A836F]">Ketuk buat liat transaksinya</p>
+                </div>
+                {byCat.length === 0 ? <Empty>Belum ada transaksi bulan ini.</Empty> : (
                   <>
                     <Donut parts={byCat.map(c => ({ label: c.k, value: c.v, color: catColor(c.k) }))} total={emailOut} />
                     <div className="mt-4 grid grid-cols-2 gap-2.5">
                       {byCat.map(c => (
-                        <CategoryTile key={c.k} name={c.k} count={c.n} value={c.v} own={ownByCat.get(c.k)} color={catColor(c.k)} budget={budgets[c.k]} active={catFilter === c.k} onClick={() => pickFilter(c.k)} />
+                        <CategoryTile key={c.k} name={c.k} count={c.n} value={c.v} own={ownByCat.get(c.k)} color={catColor(c.k)} budget={budgets[c.k]} active={mode === 'keluar' && catFilter === c.k} onClick={() => pickFilter(c.k, 'keluar')} />
                       ))}
                     </div>
                   </>
-                )
-              ) : inBy.length === 0 ? <Empty>Belum ada uang masuk yang keliatan. Tekan Sync BCA, atau kirim PDF e-statement ke DM Siggy.</Empty> : (
-                <div className="mt-4 grid grid-cols-2 gap-2.5">
-                  {inBy.slice(0, 8).map(c => (
-                    <CategoryTile key={c.k} name={c.k} count={c.n} value={c.v} color="#7DF9C6" active={catFilter === c.k} onClick={() => pickFilter(c.k)} />
-                  ))}
-                </div>
-              )}
-            </section>
+                )}
+              </section>
+            )}
 
-            {monthBills.length > 0 && (
-              <section className="fin-card p-4 sm:p-5">
+            {tab === 'ringkasan' && mode === 'masuk' && (
+              <section className="fin-card p-4 sm:p-5" aria-label="Masuk dari">
+                <div className="flex items-baseline justify-between gap-3">
+                  <h2 className="text-[15px] font-semibold">Masuk dari</h2>
+                  <p className="text-[11px] text-[#8A836F]">{stLive ? 'Mutasi myBCA live' : st ? 'E-statement' : 'Tagihan Siggy'}</p>
+                </div>
+                {inBy.length === 0 ? <Empty>Belum ada uang masuk yang keliatan. Tekan Sync BCA, atau kirim PDF e-statement ke DM Siggy.</Empty> : (
+                  <div className="mt-4 grid grid-cols-2 gap-2.5">
+                    {inBy.slice(0, 8).map(c => (
+                      <CategoryTile key={c.k} name={c.k} count={c.n} value={c.v} color="#7DF9C6" active={catFilter === c.k} onClick={() => pickFilter(c.k, 'masuk')} />
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {tab === 'tagihan' && (
+              <section className="fin-card p-4 sm:p-5" aria-label="Tagihan Siggy">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                   <h2 className="text-[15px] font-semibold">Tagihan Siggy</h2>
                   <p className="fin-num text-xs text-[#B8B19D]">
@@ -398,8 +443,9 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                   </p>
                 </div>
                 <p className="mt-0.5 text-xs text-[#8A836F]">Patungan yang lu talangin. Bagian lu sendiri gak diitung.</p>
+                {monthBills.length === 0 && <Empty>Gak ada tagihan Siggy di {monthLabel(month, true)}.</Empty>}
                 <ul className="mt-2">
-                  {(allBills ? monthBills : monthBills.slice(0, 4)).map(b => {
+                  {monthBills.map(b => {
                     const paid = sum(b.people.filter(p => p.paid), p => p.amount);
                     const all = sum(b.people, p => p.amount);
                     const owing = b.people.filter(p => !p.paid);
@@ -418,23 +464,19 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                     );
                   })}
                 </ul>
-                {monthBills.length > 4 && (
-                  <button onClick={() => setAllBills(v => !v)} className="fin-press mt-1 min-h-[44px] rounded-full px-1 text-xs font-semibold text-[#FFD60A]">
-                    {allBills ? 'Ringkas' : `Lihat semua ${monthBills.length} tagihan`}
-                  </button>
-                )}
               </section>
             )}
           </div>
 
           {/* RIGHT: transactions */}
-          <section ref={listRef} id="daftar" className="fin-card min-w-0 scroll-mt-[calc(env(safe-area-inset-top)+12px)] p-4 sm:p-5 lg:sticky lg:top-6 lg:flex lg:max-h-[calc(100dvh-3rem)] lg:flex-col">
+          <section className={`fin-card min-w-0 p-4 sm:p-5 ${tab === 'transaksi' ? '' : 'hidden'} lg:sticky lg:top-6 lg:flex lg:max-h-[calc(100dvh-7rem)] lg:flex-col`}>
             <div className="flex items-center justify-between gap-3">
               <h2 className="flex items-center gap-2 text-[15px] font-semibold">Transaksi<span className="grid h-5 min-w-5 place-items-center rounded-full bg-[#FFD60A] px-1.5 text-[11px] font-bold text-[#17150D]">{rows.length}</span></h2>
               {mode === 'keluar' ? (
                 <Segmented<'mybca' | 'mutasi'> small value={listKind} onChange={setListKind} options={[['mybca', `myBCA ${monthTx.length}`], ['mutasi', `Mutasi ${stOut.length}`]]} />
               ) : <span className="text-xs text-[#8A836F]">{stIn.length} masuk</span>}
             </div>
+            <div className="mt-3 lg:hidden"><Segmented<Mode> value={mode} onChange={pickMode} options={[['keluar', 'Keluar'], ['masuk', 'Masuk']]} /></div>
             <div className="mt-3 flex items-center gap-2">
               <input value={q} onChange={e => setQ(e.target.value)} placeholder="Cari nama, kategori, keterangan" type="search" aria-label="Cari transaksi" enterKeyHint="search" autoCorrect="off" autoCapitalize="none"
                 className="min-h-[44px] w-full min-w-0 appearance-none rounded-[16px] border border-white/[0.06] bg-white/[0.07] px-4 text-base outline-none placeholder:text-[#8A836F] focus:border-[#FFD60A]/60 [&::-webkit-search-cancel-button]:hidden" />
@@ -444,7 +486,6 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                 </button>
               )}
             </div>
-            {error && <p className="mt-3 rounded-xl bg-red-500/10 px-3 py-2 text-sm text-red-300">{error}</p>}
 
             <div className="fin-scroll mt-2 lg:-mr-2 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-2">
               {days.length === 0 ? (
@@ -502,8 +543,11 @@ export default function FinanceView({ data }: { data: FinanceData }) {
         <p className="mt-10 text-center text-[11px] leading-relaxed text-[#8A836F]">
           myBCA dari email BCA, sinkron tiap 2 menit (terakhir {data.lastSyncMs ? `${dayLabel(data.lastSyncMs)} ${timeLabel(data.lastSyncMs)} WIB` : '-'}).
           <br />Masuk & mutasi lengkap dari Sync BCA, atau e-statement (dicocokin ke ringkasan BCA) kalau udah ada.
+          <br />Ikon: <a href="https://www.flaticon.com/uicons" target="_blank" rel="noreferrer" className="underline underline-offset-2">UIcons by Flaticon</a>
         </p>
       </div>
+
+      <TabBar tabs={tabs} value={tab} onChange={goTab} />
 
       {budgetFor != null && (
         <BudgetSheet category={budgetFor} options={categories} current={budgetFor ? budgets[budgetFor] : undefined} spent={budgetFor ? (ownByCat.get(budgetFor) ?? 0) : 0}
@@ -580,7 +624,7 @@ function HeroCard({ data }: { data: FinanceData }) {
         : `${dayLabel(last.at)} ${timeLabel(last.at)} · ${SYNC_STATUS[last.status] || last.status}`;
 
   return (
-    <div className="fin-rise">
+    <div>
       <div className="flex items-stretch gap-2.5">
       <section className="fin-aurora min-w-0 flex-1" aria-label="Saldo">
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -677,6 +721,28 @@ function MonthSwitch({ months, month, idx, setMonth }: { months: string[]; month
       </label>
       <button aria-label="Bulan berikutnya" disabled={idx >= months.length - 1} onClick={() => setMonth(months[idx + 1])} className="fin-press grid h-11 w-11 place-items-center rounded-full hover:bg-white/10 disabled:opacity-25"><Chevron dir="right" size={18} /></button>
     </div>
+  );
+}
+
+// iOS-style floating tab bar: line icon at rest, solid icon and yellow for the open tab.
+function TabBar({ tabs, value, onChange }: { tabs: [Tab, string][]; value: Tab; onChange: (t: Tab) => void }) {
+  const vars = { '--n': tabs.length, '--i': tabs.findIndex(([t]) => t === value) } as React.CSSProperties;
+  return (
+    <nav className="fin-tabbar" aria-label="Navigasi utama">
+      <div className="fin-tabbar-row" style={vars}>
+        <span className="fin-tabbar-pill" aria-hidden />
+        {tabs.map(([t, label]) => {
+          const on = t === value;
+          return (
+            <button key={t} onClick={() => onChange(t)} aria-current={on ? 'page' : undefined}
+              className={`fin-tab fin-press relative flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-full ${on ? 'text-[#FFD60A]' : 'text-[#CFC8B4] hover:text-[#FBF8EE]'}`}>
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden><path d={TAB_ICONS[t][on ? 'solid' : 'line']} /></svg>
+              <span className="text-[11px] font-semibold leading-none">{label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </nav>
   );
 }
 
