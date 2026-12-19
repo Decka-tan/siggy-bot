@@ -23,6 +23,8 @@ const rpShort = (n: number) => {
   return String(Math.round(n));
 };
 const sum = <T,>(rows: T[], f: (r: T) => number) => rows.reduce((s, r) => s + f(r), 0);
+// What the owner spent himself: the payment minus friends' shares from Siggy bills.
+const ownOf = (t: Tx) => t.amount - (t.friends?.friends ?? 0);
 function groupSum<T>(rows: T[], key: (r: T) => string, val: (r: T) => number) {
   const m = new Map<string, { v: number; n: number }>();
   for (const r of rows) { const k = key(r); const g = m.get(k) || { v: 0, n: 0 }; g.v += val(r); g.n++; m.set(k, g); }
@@ -78,7 +80,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
     ...data.txs,
     ...(data.live ?? []).filter(r => r.dir === 'out' && !r.dupEmail && !r.inStatement).map(r => ({
       id: r.id, at: r.at, type: r.label || 'Mutasi myBCA', payee: r.party, amount: r.amount, ok: true,
-      remarks: r.pending ? 'pending' : null, category: r.category ?? null, categorySource: r.categorySource ?? null, live: true,
+      remarks: r.pending ? 'pending' : null, category: r.category ?? null, categorySource: r.categorySource ?? null, live: true, friends: r.friends ?? null,
     })),
   ]);
   const statements = data.statements;
@@ -135,6 +137,8 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   const categories = useMemo(() => [...standard, ...[...new Set(txs.map(t => t.category).filter(Boolean) as string[])].filter(c => !standard.includes(c)).sort()], [txs, standard]);
   const catColor = (c: string) => (c === UNCAT ? '#52525B' : STD_COLORS[c] || CAT_COLORS[[...c].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % CAT_COLORS.length]);
   const byCat = groupSum(monthTx, t => t.category || UNCAT, t => t.amount);
+  const ownByCat = new Map(groupSum(monthTx, t => t.category || UNCAT, ownOf).map(c => [c.k, c.v]));
+  const friendsOut = sum(monthTx, t => t.friends?.friends ?? 0);
   const inBy = st ? groupSum(stIn, r => r.party, r => r.amount) : groupSum(billPeople.filter(p => p.paid), p => p.name, p => p.amount);
 
   const total = mode === 'keluar' ? outSum : inShown;
@@ -174,11 +178,11 @@ export default function FinanceView({ data }: { data: FinanceData }) {
   }, [txs, month, prevKey]);
 
   const budgetRows = useMemo(() => {
-    const spent = new Map(byCat.map(c => [c.k, c.v]));
+    const spent = ownByCat;
     const names = [...new Set([...Object.keys(budgets), ...byCat.map(c => c.k).filter(k => k !== UNCAT)])];
     return names.map(k => ({ k, v: spent.get(k) || 0, b: budgets[k] || 0 }))
       .sort((a, b) => (b.b ? 1 : 0) - (a.b ? 1 : 0) || (b.b && a.b ? b.v / b.b - a.v / a.b : b.v - a.v));
-  }, [budgets, byCat]);
+  }, [budgets, byCat, ownByCat]);
   const budgetTotal = sum(budgetRows.filter(r => r.b), r => r.b);
   const budgetUsed = sum(budgetRows.filter(r => r.b), r => r.v);
 
@@ -306,6 +310,11 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                 )}
               </div>
               <p className="mt-2 text-xs leading-relaxed text-zinc-400">{totalNote}</p>
+              {mode === 'keluar' && friendsOut > 0 && (
+                <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+                  <span className="fin-num font-semibold text-zinc-200">{rp(emailOut - friendsOut)}</span> buat lu sendiri · <span className="fin-num font-semibold text-[#FFB86B]">{rp(friendsOut)}</span> talangin temen (tagihan Siggy)
+                </p>
+              )}
               <BarChart chart={chart} mode={mode} month={month} onPick={setMonth} />
             </section>
 
@@ -336,7 +345,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                   <h2 className="text-[15px] font-semibold">Budget bulanan</h2>
                   {budgetTotal > 0 && <p className="fin-num text-xs text-zinc-400"><span className={budgetUsed > budgetTotal ? 'text-[#FF8A8A]' : 'text-white'}>{rp(budgetUsed)}</span> / {rp(budgetTotal)}</p>}
                 </div>
-                <p className="mt-0.5 text-xs text-zinc-500">{budgetTotal ? 'Siggy DM kalau satu kategori udah 80%.' : 'Kasih batas per kategori. Siggy DM kalau udah 80%.'}</p>
+                <p className="mt-0.5 text-xs text-zinc-500">{budgetTotal ? 'Dihitung dari bagian lu sendiri. Siggy DM kalau udah 80%.' : 'Kasih batas per kategori, dihitung dari bagian lu sendiri. Siggy DM kalau udah 80%.'}</p>
                 {budgetRows.length === 0 ? <Empty>Belum ada kategori bulan ini.</Empty> : (
                   <ul className="mt-3 space-y-1">
                     {budgetRows.slice(0, 10).map(r => (
@@ -362,7 +371,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                     <Donut parts={byCat.map(c => ({ label: c.k, value: c.v, color: catColor(c.k) }))} total={emailOut} />
                     <div className="mt-4 grid grid-cols-2 gap-2.5">
                       {byCat.map(c => (
-                        <CategoryTile key={c.k} name={c.k} count={c.n} value={c.v} color={catColor(c.k)} budget={budgets[c.k]} active={catFilter === c.k} onClick={() => pickFilter(c.k)} />
+                        <CategoryTile key={c.k} name={c.k} count={c.n} value={c.v} own={ownByCat.get(c.k)} color={catColor(c.k)} budget={budgets[c.k]} active={catFilter === c.k} onClick={() => pickFilter(c.k)} />
                       ))}
                     </div>
                   </>
@@ -459,6 +468,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
                                   <span style={r.tx.category ? { color: catColor(r.tx.category) } : undefined} className={r.tx.category ? 'font-medium' : 'text-zinc-500'}>
                                     {saving === r.key ? 'nyimpen…' : r.tx.category || '+ kategori'}
                                   </span>
+                                  {r.tx.friends?.friends ? <span className="text-[#FFB86B]">{' · '}talangin {rpShort(r.tx.friends.friends)}</span> : null}
                                   {' · '}{timeLabel(r.at)} · {r.tx.type}{r.tx.remarks ? ` · "${r.tx.remarks}"` : ''}
                                 </>
                               ) : r.sub || (r.dir === 'in' ? 'masuk' : 'keluar')}
@@ -492,7 +502,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
       </div>
 
       {budgetFor != null && (
-        <BudgetSheet category={budgetFor} options={categories} current={budgetFor ? budgets[budgetFor] : undefined} spent={budgetFor ? (byCat.find(c => c.k === budgetFor)?.v ?? 0) : 0}
+        <BudgetSheet category={budgetFor} options={categories} current={budgetFor ? budgets[budgetFor] : undefined} spent={budgetFor ? (ownByCat.get(budgetFor) ?? 0) : 0}
           color={catColor} onCancel={() => setBudgetFor(null)} onSave={saveBudget} />
       )}
 
@@ -729,7 +739,8 @@ function Donut({ parts, total }: { parts: { label: string; value: number; color:
   );
 }
 
-function CategoryTile({ name, count, value, color, budget, active, onClick }: { name: string; count: number; value: number; color: string; budget?: number; active: boolean; onClick: () => void }) {
+function CategoryTile({ name, count, value, own, color, budget, active, onClick }: { name: string; count: number; value: number; own?: number; color: string; budget?: number; active: boolean; onClick: () => void }) {
+  const mine = own ?? value;
   return (
     <button onClick={onClick} aria-pressed={active}
       className={`fin-tile fin-press min-h-[92px] min-w-0 p-3.5 text-left ${active ? '!border-[#E8FF5A] bg-[#1E1E14]' : 'hover:bg-[#1D1D22]'}`}>
@@ -738,8 +749,9 @@ function CategoryTile({ name, count, value, color, budget, active, onClick }: { 
         <span className={`truncate text-xs ${name === UNCAT ? 'text-zinc-500' : 'text-zinc-300'}`}>{name}</span>
       </div>
       <p className="fin-num mt-2 truncate text-lg font-semibold">{rp(value)}</p>
-      <p className="text-[11px] text-zinc-500">{count} transaksi{budget ? ` · ${Math.round((value / budget) * 100)}% budget` : ''}</p>
-      {budget ? <Meter value={value} max={budget} color={color} className="mt-2" /> : null}
+      {mine < value && <p className="fin-num truncate text-[11px] text-zinc-400">lu sendiri {rp(mine)}</p>}
+      <p className="text-[11px] text-zinc-500">{count} transaksi{budget ? ` · ${Math.round((mine / budget) * 100)}% budget` : ''}</p>
+      {budget ? <Meter value={mine} max={budget} color={color} className="mt-2" /> : null}
     </button>
   );
 }
@@ -780,6 +792,11 @@ function CategorySheet({ tx, options, color, onCancel, onSave }: { tx: Tx; optio
               ))}
             </div>
           )}
+          {tx.friends?.friends ? (
+            <p className="mt-3 rounded-xl bg-[#FFB86B]/10 px-3 py-2 text-xs leading-relaxed text-[#FFD3A1]">
+              Talangin temen {rp(tx.friends.friends)} ({tx.friends.bills.map(b => b.title).join(', ')}), bagian lu {rp(tx.amount - tx.friends.friends)}.
+            </p>
+          ) : null}
           <p className="mt-3 text-[11px] leading-relaxed text-zinc-500">Transaksi lain ke {tx.payee} yang belum ada kategorinya ikut pindah.</p>
           <div className="mt-4 grid grid-cols-[1fr_1fr_1.4fr] gap-2">
             <button type="button" onClick={onCancel} className="fin-press min-h-[50px] rounded-2xl bg-[#1F1F24] text-sm font-semibold">Batal</button>

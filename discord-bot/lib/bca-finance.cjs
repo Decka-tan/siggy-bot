@@ -1231,14 +1231,16 @@ function estimateBalance(now = Date.now(), ledger = loadLedger(), bills = siggyB
 function webData() {
   const ledger = loadLedger();
   const siggy = siggyBills();
+  const shares = friendsShares(ledger, siggy);
+  const fr = (id) => shares.get(id) || null;
   return {
     estimate: estimateBalance(Date.now(), ledger, siggy),
     siggy,
     lastSyncMs: ledger.lastSyncMs,
-    txs: ledger.txs.map(({ id, at, type, payee, amount, ok, remarks, category, categorySource }) => ({ id, at, type, payee, amount, ok, remarks, category, categorySource: categorySource || (category ? 'manual' : null) })),
+    txs: ledger.txs.map(({ id, at, type, payee, amount, ok, remarks, category, categorySource }) => ({ id, at, type, payee, amount, ok, remarks, category, categorySource: categorySource || (category ? 'manual' : null), friends: fr(id) })),
     standardCategories: cat.STANDARD,
     statements: Object.fromEntries(Object.entries(ledger.statements || {}).map(([k, s]) => [k, { summary: s.summary, rows: s.rows }])),
-    live: liveView(ledger).map(({ id, at, dir, amount, desc, party, label, pending, inStatement, dupEmail, category, categorySource }) => ({ id, at, dir, amount, desc: desc || '', party, label: label || null, pending: !!pending, inStatement, dupEmail: dupEmail || null, category: category || null, categorySource: categorySource || null })),
+    live: liveView(ledger).map(({ id, at, dir, amount, desc, party, label, pending, inStatement, dupEmail, category, categorySource }) => ({ id, at, dir, amount, desc: desc || '', party, label: label || null, pending: !!pending, inStatement, dupEmail: dupEmail || null, category: category || null, categorySource: categorySource || null, friends: fr(id) })),
     lastLiveSync: ledger.lastLiveSync || null,
     budgets: ledger.budgets || {},
     liveSync: require('./bca-sync.cjs').status(),
@@ -1264,22 +1266,64 @@ function setBudget(raw, amount) {
   });
 }
 
+const wibDayOf = (ms) => new Date(Number(ms) + 7 * 3600e3).toISOString().slice(0, 10);
+const FOOD_FIRST = ['Makan', 'Jajan & Kopi'];
+
+/** Money out as the web page counts it: myBCA email rows plus live debits the email never showed. */
+function spendRows(ledger = loadLedger()) {
+  return [
+    ...ledger.txs.filter((t) => t.ok).map((t) => ({ id: t.id, at: t.at, amount: t.amount, category: t.category || null })),
+    ...liveView(ledger).filter((r) => r.dir === 'out' && !r.dupEmail && !r.inStatement).map((r) => ({ id: r.id, at: r.at, amount: r.amount, category: r.category || null })),
+  ];
+}
+
 /**
- * Money out per category in one WIB month, counted the way the web page does:
- * myBCA email rows plus live debits the email never showed.
+ * Which payments were the owner paying for friends: each Siggy bill he made
+ * (friends' shares only) is pinned to one debit on the bill's date or the day
+ * before that still has room for it, among Makan / Jajan & Kopi debits: same
+ * day first, then Makan, then the smallest leftover. A bill with no such debit (cash, another
+ * account) is left out, so it never lowers spending that BCA did not show.
+ * Returns Map debitId -> { friends, bills: [{ id, title, amount }] }.
  */
-function monthCategorySpend(month, ledger = loadLedger()) {
+function friendsShares(ledger = loadLedger(), bills = siggyBills()) {
+  const rows = spendRows(ledger).map((r) => ({ ...r, day: wibDayOf(r.at), left: r.amount }));
   const out = new Map();
-  const add = (c, n) => out.set(c || null, (out.get(c || null) || 0) + n);
-  for (const t of ledger.txs) if (t.ok && wibMonth(t.at) === month) add(t.category, t.amount);
-  for (const r of liveView(ledger)) if (r.dir === 'out' && !r.dupEmail && !r.inStatement && wibMonth(r.at) === month) add(r.category, r.amount);
+  const list = bills.map((b) => ({ b, share: b.people.reduce((n, p) => n + p.amount, 0), day: wibDayOf(b.at) }))
+    .filter((x) => x.share > 0).sort((a, b) => b.share - a.share);
+  for (const { b, share, day } of list) {
+    const prev = wibDayOf(dayStart(day) - DAY_MS);
+    // Patungan is food: only Makan / Jajan & Kopi debits can carry it (an uncategorised
+    // debit can be an ATM pull or card payment, which would swallow any bill).
+    const fits = rows.filter((r) => (r.day === day || r.day === prev) && r.left >= share && FOOD_FIRST.includes(r.category));
+    if (!fits.length) continue;
+    const rank = (r) => [r.day === day ? 0 : 1, FOOD_FIRST.indexOf(r.category), r.left - share];
+    fits.sort((x, y) => { const a = rank(x), c = rank(y); return a[0] - c[0] || a[1] - c[1] || a[2] - c[2]; });
+    const r = fits[0];
+    r.left -= share;
+    const o = out.get(r.id) || { friends: 0, bills: [] };
+    o.friends += share; o.bills.push({ id: b.id, title: b.title, amount: share });
+    out.set(r.id, o);
+  }
+  return out;
+}
+
+/** Money out per category in one WIB month. own=true leaves out what friends owe back (Siggy bills). */
+function monthCategorySpend(month, ledger = loadLedger(), { own = false, bills } = {}) {
+  const shares = own ? friendsShares(ledger, bills) : new Map();
+  const out = new Map();
+  for (const r of spendRows(ledger)) {
+    if (wibMonth(r.at) !== month) continue;
+    const c = r.category || null;
+    out.set(c, (out.get(c) || 0) + r.amount - (shares.get(r.id)?.friends || 0));
+  }
   return out;
 }
 
 /** Budget lines worth a DM: categories at 80%+ of their budget this month. */
-function budgetWarnings(nowMs = Date.now(), ledger = loadLedger()) {
+function budgetWarnings(nowMs = Date.now(), ledger = loadLedger(), bills) {
   const budgets = ledger.budgets || {};
-  const spend = monthCategorySpend(wibMonth(nowMs), ledger);
+  // Budgets are for the owner's own spending: friends' shares from Siggy bills don't count.
+  const spend = monthCategorySpend(wibMonth(nowMs), ledger, { own: true, bills });
   return Object.entries(budgets)
     .map(([c, b]) => ({ c, b, v: spend.get(c) || 0 }))
     .filter((x) => x.b > 0 && x.v / x.b >= 0.8)
@@ -1309,7 +1353,7 @@ async function sendMonthlyRecap(client) {
 module.exports = {
   enabled, sync, pollAndNotify, handleOwnerDM, sendDailyRecap, sendMonthlyRecap,
   recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner, estimateBalance, incomeCommand,
-  ingestLiveStatement, recordLiveSyncStatus, liveView, liveDigest, setBudget, budgetWarnings, monthCategorySpend, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
+  ingestLiveStatement, recordLiveSyncStatus, liveView, liveDigest, setBudget, budgetWarnings, monthCategorySpend, friendsShares, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
   parseLiveStatement, liveDay, partyFrom, partyFromTrailer,
   backfillCategories, scheduleAiCategories, rememberPayer, canonicalName,
   // exported for tests

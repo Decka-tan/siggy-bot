@@ -167,3 +167,29 @@ test('budget: setBudget stores per category, digest warns at 80%+, null removes 
     assert.deepEqual(fin.budgetWarnings(Date.now()), []);
   } finally { await s.close(); }
 });
+
+test('friendsShares: a Siggy bill lands on a food debit that day, never on other spending', () => {
+  const day = today();
+  const at = wibAt(day, 13);
+  fin._updateLedger((l) => {
+    l.txs = [
+      { id: 't-food', at, type: 'QRIS', payee: 'KEDAI CONTOH', amount: 177000, ok: true, category: 'Makan' },
+      { id: 't-bill', at, type: 'Transfer', payee: 'PT CICILAN', amount: 462913, ok: true, category: 'Tagihan & Pulsa' },
+      { id: 't-kopi', at, type: 'QRIS', payee: 'WARKOP CONTOH', amount: 15000, ok: true, category: 'Jajan & Kopi' },
+    ];
+  });
+  const billAt = wibAt(day, 0);
+  const bills = [
+    { id: 'b1', at: billAt, title: 'makan bareng', people: [{ name: 'Alice', amount: 100000, paid: true, idx: 0 }, { name: 'Bob', amount: 53000, paid: false, idx: 1 }] },
+    { id: 'b2', at: billAt, title: 'kekurangan', people: [{ name: 'Alice', amount: 9000, paid: false, idx: 0 }] },
+    { id: 'b3', at: billAt, title: 'kegedean', people: [{ name: 'Bob', amount: 300000, paid: false, idx: 0 }] },
+  ];
+  const sh = fin.friendsShares(fin.loadLedger(), bills);
+  assert.equal(sh.get('t-food').friends, 162000);
+  assert.deepEqual(sh.get('t-food').bills.map((b) => b.id), ['b1', 'b2']);
+  assert.equal(sh.has('t-bill'), false); // 300k bill does not land on the cicilan
+  assert.equal(sh.has('t-kopi'), false);
+  const own = fin.monthCategorySpend(day.slice(0, 7), fin.loadLedger(), { own: true, bills });
+  assert.equal(own.get('Makan'), 15000);
+  assert.equal(fin.monthCategorySpend(day.slice(0, 7)).get('Makan'), 177000);
+});
