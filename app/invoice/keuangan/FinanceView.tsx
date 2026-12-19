@@ -46,25 +46,20 @@ const HIDE_KEY = 'siggy-keuangan-hide-balance';
 // Siggy yellow: black + BTC-jersey yellow. Layout after Purrweb's "Finance Manager" shot (Dribbble 21892643).
 const FIN_CSS = `
 html, body { background-color: #0B0A07 !important; }
-.fin-root { min-height: 100dvh; color: #FBF8EE;
-  background: radial-gradient(90% 45% at 50% -8%, rgba(255,205,0,.16) 0%, rgba(255,205,0,0) 70%), #0B0A07;
+.fin-root { min-height: 100dvh; color: #FBF8EE; background: #0B0A07;
   padding: calc(env(safe-area-inset-top) + 12px) max(16px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 32px) max(16px, env(safe-area-inset-left));
   -webkit-tap-highlight-color: transparent; overflow-x: hidden; letter-spacing: -0.01em; }
 .fin-root h2 { letter-spacing: -0.02em; }
 .fin-card { background: rgba(255,232,160,0.045); border: 1px solid rgba(255,220,120,0.10); border-radius: 24px; }
 .fin-tile { background: rgba(255,232,160,0.06); border: 1px solid rgba(255,220,120,0.08); border-radius: 18px; }
-.fin-aurora { position: relative; overflow: hidden; border-radius: 26px; color: #141000;
-  background: radial-gradient(70% 90% at 90% 0%, rgba(255,255,255,.35) 0%, rgba(255,255,255,0) 60%),
-    linear-gradient(140deg, #FFE45C 0%, #FFCF0D 50%, #FFB400 100%);
-  box-shadow: 0 18px 44px -20px rgba(255,190,0,.6); }
-.fin-aurora::before, .fin-aurora::after { content: ''; position: absolute; border-radius: 50%; pointer-events: none; background: rgba(255,255,255,.16); }
-.fin-aurora::before { width: 220px; height: 220px; right: -80px; top: -110px; }
-.fin-aurora::after { width: 260px; height: 160px; left: -70px; bottom: -100px; }
-.fin-side { border-radius: 22px; background: rgba(255,232,160,0.06); border: 1px solid rgba(255,220,120,0.12); }
+.fin-aurora { position: relative; overflow: hidden; border-radius: 24px; color: #141000; background: #FFD60A; }
+/* Siggy fills the card as a background; one flat translucent yellow layer sits over her so the text stays readable. */
+.fin-siggy-bg { position: absolute; top: 0; left: 30%; height: 100%; width: auto; max-width: none; pointer-events: none; user-select: none; }
+.fin-siggy-veil { position: absolute; inset: 0; background: rgba(255,214,10,.62); pointer-events: none; }
+.fin-side { border-radius: 24px; background: rgba(255,232,160,0.06); border: 1px solid rgba(255,220,120,0.12); }
 .fin-side span.v { writing-mode: vertical-rl; transform: rotate(180deg); }
-.fin-siggy { position: absolute; z-index: 2; pointer-events: none; filter: drop-shadow(0 10px 14px rgba(0,0,0,.45)); }
 .fin-num { font-variant-numeric: tabular-nums; letter-spacing: -0.03em; }
-.fin-press { transition: transform .15s ease, background-color .15s ease, opacity .15s ease; }
+.fin-press { transition: transform .1s ease-out, background-color .15s ease, opacity .15s ease; touch-action: manipulation; }
 .fin-press:active { transform: scale(0.97); }
 .fin-rise { animation: finRise .45s cubic-bezier(.2,.8,.2,1) both; }
 @keyframes finRise { from { opacity: 0; transform: translateY(8px) } to { opacity: 1; transform: none } }
@@ -72,6 +67,10 @@ html, body { background-color: #0B0A07 !important; }
 @keyframes finSheet { from { transform: translateY(24px); opacity: 0 } to { transform: none; opacity: 1 } }
 .fin-scroll::-webkit-scrollbar { width: 6px } .fin-scroll::-webkit-scrollbar-thumb { background: rgba(255,230,150,.2); border-radius: 9px }
 @media (prefers-reduced-motion: reduce) { .fin-rise, .fin-sheet { animation: none } .fin-press { transition: none } }
+/* apple-design: small text gets slight positive tracking, big numbers negative; solid surfaces when the user asks for less transparency */
+.fin-root .text-\[11px\], .fin-root .text-xs { letter-spacing: 0.01em; }
+@media (prefers-reduced-transparency: reduce) { .fin-card, .fin-tile, .fin-side { background: #1A1810; backdrop-filter: none; } }
+@media (prefers-contrast: more) { .fin-card, .fin-tile, .fin-side { border-color: rgba(255,214,10,.45); } }
 `;
 
 type Mode = 'keluar' | 'masuk';
@@ -281,8 +280,7 @@ export default function FinanceView({ data }: { data: FinanceData }) {
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/siggy-girl-happy.png" alt="" className="h-9 w-9 shrink-0 rounded-full bg-[#FFD60A] object-cover" />
             <div className="min-w-0 leading-tight">
-              <p className="text-[11px] text-[#B8B19D]">Siggy</p>
-              <p className="truncate text-[15px] font-semibold">Keuangan</p>
+              <p className="whitespace-nowrap text-[16px] font-bold tracking-tight">Siggy <span className="text-[#FFD60A]">Finance</span></p>
             </div>
           </div>
           <MonthSwitch months={months} month={month} idx={idx} setMonth={setMonth} />
@@ -573,26 +571,23 @@ function HeroCard({ data }: { data: FinanceData }) {
 
   return (
     <div className="fin-rise">
-      <div className="relative pt-[78px]">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src="/keuangan/siggy-btc.webp" alt="" width={520} height={817} className="fin-siggy right-[66px] top-0 h-[168px] w-auto sm:right-[80px] sm:h-[188px]" />
       <div className="flex items-stretch gap-2.5">
-      <section className="fin-aurora min-w-0 flex-1 p-5 sm:p-6" aria-label="Saldo">
-        {/* Right side of this row stays empty: Siggy's feet land there. */}
-        <div className="relative z-[1] flex items-center gap-1.5">
+      <section className="fin-aurora min-w-0 flex-1" aria-label="Saldo">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="/keuangan/siggy-btc-half.webp" alt="" width={600} height={491} className="fin-siggy-bg" />
+        <span className="fin-siggy-veil" aria-hidden />
+        <div className="relative p-5 sm:p-6">
+        <div className="flex items-center gap-2">
           <span className="text-[15px] font-bold tracking-tight">BCA</span>
-          <span className="rounded-full bg-black/10 px-2.5 py-1 text-[11px] font-semibold">{est ? (live ? 'Asli myBCA' : 'Perkiraan') : 'Belum ada data'}</span>
-          <button onClick={toggle} aria-label={masked ? 'Tampilkan saldo' : 'Sembunyikan saldo'} aria-pressed={masked}
-            className="fin-press grid h-10 w-10 place-items-center rounded-full bg-black/10 hover:bg-black/15">
-            <EyeIcon off={masked} />
-          </button>
+          <span className="rounded-full bg-[#141000]/10 px-2.5 py-1 text-[11px] font-semibold">{est ? (live ? 'Asli myBCA' : 'Perkiraan') : 'Belum ada data'}</span>
         </div>
-        <p className="relative z-[1] mt-6 text-[13px] font-medium text-black/65">{live ? 'Saldo sekarang' : 'Saldo sekarang, perkiraan paling nggak'}</p>
-        <p className="fin-num relative z-[1] mt-1 min-h-[48px] text-[40px] font-semibold leading-[1.1] sm:text-[46px]" aria-live="polite">
-          {est ? (masked ? 'Rp ••••••' : rp(est.estimate)) : '—'}
+        <div className="mt-[104px]">
+        <p className="text-[13px] font-medium text-[#141000]/65">{live ? 'Saldo sekarang' : 'Saldo sekarang, perkiraan paling nggak'}</p>
+        <p className="fin-num mt-1 min-h-[44px] text-[38px] font-semibold leading-[1.1] sm:text-[44px]" aria-live="polite">
+          {est ? (masked ? 'Rp ••••••' : rp(est.estimate)) : '-'}
         </p>
-        <div className="relative z-[1] mt-5 flex items-end justify-between gap-3">
-          <div className="min-w-0 text-[11px] leading-snug text-black/70">
+        <div className="mt-4 flex items-end justify-between gap-3">
+          <div className="min-w-0 text-[11px] leading-snug text-[#141000]/70">
             <p className={last?.status && last.status !== 'ok' ? 'font-semibold text-[#8A1C00]' : ''}>Sync {lastTxt}</p>
             <p>
               {state === 'sent' ? 'Diminta, halaman ke-refresh sendiri'
@@ -600,6 +595,12 @@ function HeroCard({ data }: { data: FinanceData }) {
                   : agent?.agentOnline ? 'Agent nyambung' : agent?.lastPollMs ? `Agent terakhir ${dayLabel(agent.lastPollMs)} ${timeLabel(agent.lastPollMs)}` : 'Agent belum nyambung'}
             </p>
           </div>
+          <button onClick={toggle} aria-label={masked ? 'Tampilkan saldo' : 'Sembunyikan saldo'} aria-pressed={masked}
+            className="fin-press grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#141000]/10 hover:bg-[#141000]/15">
+            <EyeIcon off={masked} />
+          </button>
+        </div>
+        </div>
         </div>
       </section>
       <button onClick={sync} disabled={state === 'busy' || state === 'sent'} aria-label="Sync BCA"
@@ -607,7 +608,6 @@ function HeroCard({ data }: { data: FinanceData }) {
         <span className="v whitespace-nowrap">{state === 'busy' ? 'Minta…' : state === 'sent' ? 'Diminta' : 'Sync BCA'}</span>
         <span className="grid h-7 w-7 place-items-center rounded-full border-2 border-[#FFD60A] text-[#FFD60A]"><SyncIcon spin={state === 'busy' || state === 'sent'} /></span>
       </button>
-      </div>
       </div>
 
       {est && (

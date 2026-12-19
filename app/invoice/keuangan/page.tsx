@@ -4,7 +4,7 @@ import FinanceView from './FinanceView';
 import { botHeaders, botUrl, type FinanceData } from './lib';
 
 export const dynamic = 'force-dynamic';
-export const metadata = { title: 'Keuangan', robots: { index: false, follow: false } };
+export const metadata = { title: 'Siggy Finance', robots: { index: false, follow: false } };
 
 // Daffa's BCA ledger. Login is the invoice site's Discord session; the bot
 // decides whether this Discord id is the owner and answers 403 otherwise.

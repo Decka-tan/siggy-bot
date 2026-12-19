@@ -5,20 +5,20 @@ export const dynamic = 'force-static';
 export function GET() {
   const manifest = {
     id: '/invoice/keuangan',
-    name: 'Siggy Keuangan',
-    short_name: 'Keuangan',
+    name: 'Siggy Finance',
+    short_name: 'Siggy Finance',
     description: 'Saldo dan mutasi BCA, dari Siggy.',
     start_url: '/invoice/keuangan',
     scope: '/invoice/',
     display: 'standalone',
     orientation: 'portrait',
-    background_color: '#09090B',
-    theme_color: '#09090B',
+    background_color: '#0B0A07',
+    theme_color: '#0B0A07',
     lang: 'id',
     icons: [
-      { src: '/keuangan/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-      { src: '/keuangan/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-      { src: '/keuangan/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      { src: '/keuangan/icon-192.png?v=2', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/keuangan/icon-512.png?v=2', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/keuangan/icon-maskable-512.png?v=2', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
     ],
   };
   return new Response(JSON.stringify(manifest), {
