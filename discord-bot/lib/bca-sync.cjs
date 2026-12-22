@@ -232,7 +232,15 @@ function createHandler(deps) {
           finance.recordLiveSyncStatus('error', `unreadable statement: ${result.error}`, now());
           return reply(422, { error: result.error });
         }
-        const suggestions = finance.suggestBillMatches(result.added.filter((r) => r.dir === 'in'), undefined, { nowMs: now() });
+        // Money that a proof already settled a bill for is spent: without this the
+        // same Rp16.000 would also settle that friend's next Rp16.000 bill.
+        const proofs = deps.proofs || require('./proof-settle.cjs');
+        let checked = { usedIds: new Set(), messages: [] };
+        try { checked = proofs.reconcile(finance, now()); } catch (e) { console.error('[BCA sync] proof check failed:', e.message); }
+        for (const msg of checked.messages) {
+          await deps.notifyOwner(msg).catch((e) => console.error('[BCA sync] proof check DM failed:', e.message));
+        }
+        const suggestions = finance.suggestBillMatches(result.added.filter((r) => r.dir === 'in' && !checked.usedIds.has(r.id)), undefined, { nowMs: now() });
         // One embed per match, with Lunasi/Abaikan buttons (lib/bca-suggest.cjs).
         const suggest = deps.suggest || require('./bca-suggest.cjs');
         for (const s of suggestions) {

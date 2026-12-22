@@ -582,6 +582,7 @@ client.on('interactionCreate', async (interaction) => {
       if (customId.startsWith('payment_reject|')) return handlePaymentConfirm(interaction, 'reject');
       if (customId.startsWith('proof_reject|')) return handleProofReject(interaction);
       // BCA live sync suggestion: Lunasi <kandidat> / Abaikan (owner only, lib/bca-suggest.cjs).
+      if (customId.startsWith('prf|')) return require('./lib/proof-settle.cjs').handleButton(interaction);
       if (customId.startsWith('bcasug|')) return require('./lib/bca-suggest.cjs').handleButton(interaction);
 
       return;

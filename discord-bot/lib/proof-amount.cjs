@@ -3,8 +3,9 @@
  * can't settle Rp 54.000 of bills with a Rp 16.000 proof by mis-clicking.
  *
  * OCR runs locally (tesseract on the VPS): proofs carry names and account
- * numbers, so they are never sent to an outside service. This only ever adds a
- * warning step. A proof that can't be read never blocks a confirmation.
+ * numbers, so they are never sent to an outside service. A proof that can't be
+ * read never blocks a confirmation, and never settles a bill on its own
+ * (lib/proof-settle.cjs decides that).
  */
 const { spawn } = require('child_process');
 const crypto = require('crypto');
@@ -45,6 +46,45 @@ function parseAmounts(text) {
     previous = line;
   }
   return [...found];
+}
+
+const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, mei: 5, may: 5, jun: 6, jul: 7, agu: 8, ags: 8, agt: 8, aug: 8, sep: 9, okt: 10, oct: 10, nov: 11, des: 12, dec: 12 };
+const MON = '(jan|feb|mar|apr|mei|may|jun|jul|agu|ags|agt|aug|sep|okt|oct|nov|des|dec)[a-z]*';
+
+/** Every calendar date in the text, as UTC-midnight ms. 03/12/2026 counts as both readings. */
+function parseDates(text) {
+  const out = new Set();
+  const add = (y, m, d) => {
+    const year = Number(y) < 100 ? 2000 + Number(y) : Number(y);
+    const t = Date.UTC(year, m - 1, d);
+    if (year >= 2020 && year < 2100 && new Date(t).getUTCMonth() === m - 1 && new Date(t).getUTCDate() === Number(d)) out.add(t);
+  };
+  const s = String(text || '');
+  for (const m of s.matchAll(new RegExp(`\\b(\\d{1,2})[\\s./-]*${MON}[\\s.,/-]*(20\\d{2}|\\d{2})\\b`, 'gi'))) add(m[3], MONTHS[m[2].toLowerCase()], m[1]);
+  for (const m of s.matchAll(new RegExp(`\\b${MON}\\.?\\s+(\\d{1,2}),?\\s+(20\\d{2})\\b`, 'gi'))) add(m[3], MONTHS[m[1].toLowerCase()], m[2]);
+  for (const m of s.matchAll(/\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2}|\d{2})\b/g)) { add(m[3], Number(m[2]), m[1]); add(m[3], Number(m[1]), m[2]); }
+  for (const m of s.matchAll(/\b(20\d{2})-(\d{2})-(\d{2})\b/g)) add(m[1], Number(m[2]), m[3]);
+  return [...out];
+}
+
+const REF_LABEL = /\bref|\brrn\b|(?:id|no\.?|nomor)\s*transaksi|transaction\s*(?:id|no)/i;
+/** Long transaction numbers next to a reference label: the same one twice is the same transfer. */
+function parseRefs(text) {
+  const out = new Set();
+  let labelled = false;
+  for (const line of String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+    const here = REF_LABEL.test(line);
+    if (here || labelled) for (const m of line.matchAll(/[A-Z0-9]{12,}/gi)) if (m[0].replace(/\D/g, '').length >= 8) out.add(m[0].toUpperCase());
+    labelled = here && !/\d{8}/.test(line);
+  }
+  return [...out];
+}
+
+/** Reads like a finished transfer, not like Siggy's own bill message or a failed one. */
+function isReceipt(text) {
+  const s = String(text || '');
+  return /berhasil|sukses|success|transfer|referen|\bqris\b/i.test(s)
+    && !/tagihan|invoice|siggy|belum lunas|gagal|failed|pending|diproses|processing|dijadwalkan|scheduled/i.test(s);
 }
 
 /**
@@ -115,7 +155,10 @@ async function readOne(att, deps) {
   const run = deps.ocr || ocr;
   // 6 keeps "label  value" rows together, 11 catches the big stand-alone number.
   const text = `${await run(buf, 6)}\n\n${await run(buf, 11)}`;
-  const result = { amounts: parseAmounts(text), hash: crypto.createHash('sha256').update(buf).digest('hex') };
+  const result = {
+    amounts: parseAmounts(text), hash: crypto.createHash('sha256').update(buf).digest('hex'),
+    refs: parseRefs(text), dates: parseDates(text), receipt: isReceipt(text),
+  };
   cache.set(att.id, result);
   if (cache.size > 200) cache.delete(cache.keys().next().value);
   return result;
@@ -143,4 +186,11 @@ async function checkProof(attachments, total, deps = {}) {
   try { return await job; } catch { return { status: 'unknown', proofTotal: null }; }
 }
 
-module.exports = { checkProof, compare, parseAmounts, toRupiah, download, ocr };
+/** Everything read off one image, or null when it can't be read. Shares checkProof's queue and cache. */
+async function inspectProof(att, deps = {}) {
+  const job = queue.then(() => readOne(att, deps));
+  queue = job.catch(() => {});
+  try { return await job; } catch (err) { console.log('[Proof amount] could not read a proof:', err.message); return null; }
+}
+
+module.exports = { checkProof, inspectProof, parseDates, parseRefs, isReceipt, compare, parseAmounts, toRupiah, download, ocr };

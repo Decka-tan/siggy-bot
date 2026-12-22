@@ -22,6 +22,9 @@ const {
 // ask the myBCA agent for a fresh statement (suggestion only, never marks paid).
 const bcaSync = require('../lib/bca-sync.cjs');
 const { checkProof } = require('../lib/proof-amount.cjs');
+// A proof whose amount fits settles the BCA owner's bill by itself; the bank
+// statement checks it afterwards. Everyone else's bills keep the Confirm button.
+const proofSettle = require('../lib/proof-settle.cjs');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -803,6 +806,26 @@ function proofFiles(message) {
   return files;
 }
 
+// Only a single screenshot can settle by itself; several may be parts of one payment.
+function singleImage(message) {
+  const files = [...message.attachments.values()];
+  return files.length === 1 && message.stickers.size === 0 && files[0].contentType?.startsWith('image/') ? files[0] : null;
+}
+
+const REUSED_REPLY = '❌ Bukti ini udah pernah dipakai buat ngelunasin tagihan, jadi gak Siggy proses lagi.\n\n' +
+  '_Kalau ini transfer yang beda, kirim screenshot yang baru, atau hubungi yang nagih langsung._';
+
+/** Unclaimed proof: one bill of exactly that amount, or everything they owe. 'settled' | 'reused' | 'manual' */
+async function autoSettleUnclaimed(client, payer, creatorId, image) {
+  const open = openForwards.get(`${payer.id}|${creatorId}`);
+  // An earlier proof still waits for the creator: this image may belong with it.
+  if (!image || (open && Date.now() - open.timestamp < OPEN_FORWARD_TTL)) return 'manual';
+  const bills = collectUnpaidBillsAllGuilds(payer).filter(b => String(b.creatorId) === String(creatorId));
+  const options = bills.map(b => [b]);
+  if (bills.length > 1) options.push(bills);
+  return proofSettle.tryAutoSettle({ client, payer, creatorId, image, options });
+}
+
 // A DM has no guild, so look across every server that has invoices.
 function collectUnpaidBillsAllGuilds(user) {
   const { readDB } = require('../utils/invoice-db.cjs');
@@ -845,13 +868,16 @@ async function handleUnclaimedProofDM(message, client) {
 
   if (byCreator.size === 1) {
     const only = [...byCreator.values()][0];
+    const auto = await autoSettleUnclaimed(client, message.author, only.creatorId, singleImage(message));
+    if (auto === 'settled') return;
+    if (auto === 'reused') { await message.reply(REUSED_REPLY); return; }
     const result = await forwardUnclaimedProof(client, message.author, only.creatorId, files);
     await message.reply(forwardReply(result, only.creatorName));
     return;
   }
 
   const token = Math.random().toString(36).slice(2, 10);
-  unclaimedProofs.set(token, { payerId: message.author.id, files, timestamp: Date.now() });
+  unclaimedProofs.set(token, { payerId: message.author.id, files, image: singleImage(message), timestamp: Date.now() });
   const options = [...byCreator.values()].slice(0, 25).map(g =>
     new StringSelectMenuOptionBuilder()
       .setLabel(`${g.creatorName} — Rp ${g.total.toLocaleString('id-ID')}`.slice(0, 100))
@@ -886,9 +912,14 @@ async function handleProofCreatorSelect(interaction) {
   unclaimedProofs.delete(token);
 
   const creatorId = interaction.values[0];
+  // Reading the proof can take longer than the 3s Discord allows.
+  await interaction.deferUpdate();
+  const auto = await autoSettleUnclaimed(interaction.client, interaction.user, creatorId, stored.image);
+  if (auto === 'settled') return interaction.editReply({ content: '✅ Beres, tagihannya udah lunas.', components: [] });
+  if (auto === 'reused') return interaction.editReply({ content: REUSED_REPLY, components: [] });
   const result = await forwardUnclaimedProof(interaction.client, interaction.user, creatorId, stored.files);
   const name = collectUnpaidBillsAllGuilds(interaction.user).find(b => String(b.creatorId) === creatorId)?.creatorName || 'yang nagih';
-  return interaction.update({ content: forwardReply(result, name), components: [] });
+  return interaction.editReply({ content: forwardReply(result, name), components: [] });
 }
 
 function billOptions(bills, selected = new Set()) {
@@ -1090,6 +1121,19 @@ async function handlePaymentProofDM(message, client) {
   if (!invoice) {
     pendingClaims.delete(message.author.id);
     return;
+  }
+
+  const image = singleImage(message);
+  if (image) {
+    // Claimed twice while the image is being read = settled twice, so take it now.
+    pendingClaims.delete(message.author.id);
+    const claimed = (pending.items || [{ invoiceId: pending.invoiceId, indices: pending.participantIndices || [pending.participantIdx] }])
+      .flatMap(it => (it.indices || []).map(index => ({ invoiceId: it.invoiceId, index })));
+    const auto = await proofSettle.tryAutoSettle({
+      client, payer: message.author, creatorId: pending.creatorId, image, options: [claimed], claimTotal: Number(pending.amount),
+    });
+    if (auto === 'settled') return;
+    if (auto === 'reused') { pendingClaims.set(message.author.id, pending); await message.reply(REUSED_REPLY); return; }
   }
 
   // Get creator
@@ -1323,6 +1367,13 @@ async function handlePaymentConfirm(interaction, action, { force = false } = {})
     }
     // Free the token (one-shot).
     if (parts.length === 2) confirmStore.delete(parts[1]);
+    // Remember which transfer this was, so the bank sync doesn't spend it on another bill.
+    if (parts.length === 2 && !force) {
+      await proofSettle.recordManual({
+        creatorId: interaction.user.id, payerId, names: [participantName, participant.username], amount: Number(amount) || 0,
+        items: batchItems || [{ invoiceId, indices: participantIndices }], attachments: [...interaction.message.attachments.values()],
+      });
+    }
 
     const { renderInvoiceEmbed, buildInvoiceComponents, sendPaidNotification, sendWithPaidSticker } = require('./invoice-simple.cjs');
     const { updateInvoiceMessage } = require('../utils/invoice-db.cjs');
