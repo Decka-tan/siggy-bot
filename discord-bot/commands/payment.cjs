@@ -21,6 +21,7 @@ const {
 // A claim or proof on the BCA owner's own bill = money about to land in BCA:
 // ask the myBCA agent for a fresh statement (suggestion only, never marks paid).
 const bcaSync = require('../lib/bca-sync.cjs');
+const { checkProof } = require('../lib/proof-amount.cjs');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -767,6 +768,18 @@ const MAX_PROOF_FILES = 10;
 const textNudgedAt = new Map();
 const TEXT_NUDGE_EVERY = 6 * 60 * 60 * 1000;
 
+const rupiah = (n) => `Rp ${Number(n).toLocaleString('id-ID')}`;
+const MISMATCH_MARK = '\n\n⚠️ **Nominalnya beda!**';
+
+/** What the proof check found, as a line for the creator's DM. */
+function proofLine(proof, total) {
+  if (proof.status === 'match') return `\n✅ Nominal di bukti cocok: **${rupiah(total)}**.`;
+  if (proof.status === 'unknown') return '\n🔍 Nominal di bukti gak kebaca sama Siggy, jadi cek sendiri ya.';
+  const diff = proof.proofTotal - total;
+  return `${MISMATCH_MARK} Di bukti **${rupiah(proof.proofTotal)}**, tagihan yang mau dilunasin **${rupiah(total)}** ` +
+    `(${diff < 0 ? 'kurang' : 'lebih'} ${rupiah(Math.abs(diff))}).`;
+}
+
 function clearOpenForward(payerId, creatorId) {
   openForwards.delete(`${payerId}|${creatorId}`);
 }
@@ -982,7 +995,7 @@ async function handleProofBillsSelect(interaction) {
   // Re-picking replaces the earlier choice, so drop the token it left behind.
   for (const row of interaction.message.components || []) {
     for (const c of row.components || []) {
-      if (c.customId?.startsWith('payment_confirm|')) confirmStore.delete(c.customId.split('|')[1]);
+      if (/^payment_(confirm|force)\|/.test(c.customId || '')) confirmStore.delete(c.customId.split('|')[1]);
     }
   }
 
@@ -1011,9 +1024,14 @@ async function handleProofBillsSelect(interaction) {
     timestamp: Date.now(),
   });
 
+  // Reading the proof takes a second or two, longer than Discord may wait.
+  await interaction.deferUpdate();
+  const proof = await checkProof([...interaction.message.attachments.values()], total);
+
   const base = interaction.message.content.split('\n\n**Dipilih:')[0];
-  return interaction.update({
-    content: `${base}\n\n**Dipilih: ${bills.length} tagihan — Rp ${total.toLocaleString('id-ID')}.** Kalau udah pas sama buktinya, pencet Confirm.`,
+  return interaction.editReply({
+    content: `${base}\n\n**Dipilih: ${bills.length} tagihan — Rp ${total.toLocaleString('id-ID')}.**${proofLine(proof, total)}` +
+      (proof.status === 'mismatch' ? '\nPilih ulang tagihannya di bawah.' : '\nKalau udah pas, pencet Confirm.'),
     components: [
       unclaimedProofSelect(payerId, creatorId, open, picked),
       new ActionRowBuilder().addComponents(
@@ -1032,7 +1050,7 @@ async function handleProofReject(interaction) {
   clearOpenForward(payerId, creatorId);
   for (const row of interaction.message.components || []) {
     for (const c of row.components || []) {
-      if (c.customId?.startsWith('payment_confirm|')) confirmStore.delete(c.customId.split('|')[1]);
+      if (/^payment_(confirm|force)\|/.test(c.customId || '')) confirmStore.delete(c.customId.split('|')[1]);
     }
   }
   await interaction.update({ content: `${interaction.message.content.split('\n\n**Dipilih:')[0]}\n\n❌ Ditolak.`, components: [] });
@@ -1175,7 +1193,7 @@ async function handlePaymentProofDM(message, client) {
 /**
  * Handle payment confirmation (creator clicks confirm/reject)
  */
-async function handlePaymentConfirm(interaction, action) {
+async function handlePaymentConfirm(interaction, action, { force = false } = {}) {
   const customId = interaction.customId;
   // Modern format: payment_confirm|<token>  (token resolves to confirmStore)
   // Legacy:        payment_confirm|<invoiceId>|<userId[:idx]>|<payerId>
@@ -1248,6 +1266,35 @@ async function handlePaymentConfirm(interaction, action) {
     });
   }
 
+  // The proof has to cover what this click settles. A mismatch asks once more
+  // instead of refusing: change paid in cash or a second transfer is real too.
+  let proofNote = '';
+  if (action === 'confirm' && !force && parts.length === 2) {
+    await interaction.deferUpdate();
+    const total = Number(amount) || 0;
+    const proof = await checkProof([...interaction.message.attachments.values()], total);
+    // Settled, rejected or re-picked by another click while the proof was being read.
+    if (!confirmStore.get(parts[1])) return;
+    if (proof.status === 'mismatch') {
+      console.log(`[Payment Confirm] held: proof ${proof.proofTotal}, bills ${total}`);
+      const picker = (interaction.message.components || [])
+        .filter(row => row.components?.[0]?.customId?.startsWith('proof_bills|'));
+      const reject = picker.length ? `proof_reject|${payerId}|${interaction.user.id}` : `payment_reject|${parts[1]}`;
+      return interaction.editReply({
+        content: `${interaction.message.content.split(MISMATCH_MARK)[0]}${proofLine(proof, total)}\n` +
+          `**Belum ada yang dilunasin.** ${picker.length ? 'Pilih ulang tagihannya, atau pencet' : 'Pencet'} tombol merah kalau emang bener segitu.`,
+        components: [
+          ...picker,
+          new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId(`payment_force|${parts[1]}`).setLabel(`Tetap lunasin ${rupiah(total)}`).setStyle(ButtonStyle.Danger),
+            new ButtonBuilder().setCustomId(reject).setLabel('❌ Tolak').setStyle(ButtonStyle.Secondary)
+          ),
+        ],
+      });
+    }
+    proofNote = proofLine(proof, total);
+  }
+
   // Either answer closes an unclaimed-proof forward, so the payer's next proof
   // starts a fresh message instead of being attached to a settled one.
   if (payerId) clearOpenForward(payerId, interaction.user.id);
@@ -1261,7 +1308,7 @@ async function handlePaymentConfirm(interaction, action) {
     // Claiming the interaction first buys 15 minutes for the work below.
     // Nothing has been mutated yet, so if this throws the token is still intact
     // and the button can simply be pressed again.
-    await interaction.deferUpdate();
+    if (!interaction.deferred) await interaction.deferUpdate();
 
     // Mark every bill in the group as paid (one user can have multiple bills).
     if (batchItems) {
@@ -1324,7 +1371,7 @@ async function handlePaymentConfirm(interaction, action) {
     // editReply, not update — the interaction was already claimed by deferUpdate.
     await interaction.editReply({
       content: `✅ Pembayaran dikonfirmasi!\n\n` +
-        `👤 ${participantName || participant.username} - Rp ${totalLunas.toLocaleString('id-ID')} → LUNAS${scope}`,
+        `👤 ${participantName || participant.username} - Rp ${totalLunas.toLocaleString('id-ID')} → LUNAS${scope}${proofNote}`,
       components: []
     });
 

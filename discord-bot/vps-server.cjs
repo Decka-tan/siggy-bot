@@ -578,6 +578,7 @@ client.on('interactionCreate', async (interaction) => {
       if (customId.startsWith('analytics_next_')) return handleAnalyticsPagination(interaction, 'next');
       if (customId.startsWith('bayar_confirm_bills|')) return handleBayarConfirmBills(interaction);
       if (customId.startsWith('payment_confirm|')) return handlePaymentConfirm(interaction, 'confirm');
+      if (customId.startsWith('payment_force|')) return handlePaymentConfirm(interaction, 'confirm', { force: true });
       if (customId.startsWith('payment_reject|')) return handlePaymentConfirm(interaction, 'reject');
       if (customId.startsWith('proof_reject|')) return handleProofReject(interaction);
       // BCA live sync suggestion: Lunasi <kandidat> / Abaikan (owner only, lib/bca-suggest.cjs).
