@@ -87,7 +87,7 @@ beforeEach(() => {
 test('from opening to a bill', async () => {
   const { o, sid } = await open(['Ayam'], { roles: ['77'] });
   assert.deepEqual(o.replies[0].allowedMentions, { roles: ['77'] });
-  assert.match(textOf(o.replies[0]), /Belum ada yang pesen/);
+  assert.match(textOf(o.replies[0]), /Paha 15k, Dada 16k/);
 
   const form = await act(ANI, `ntp|form|${sid}|0`);
   assert.deepEqual(form.modal.components.map((c) => c.label), ['Menu', 'Sambel', 'Catatan']);
@@ -115,7 +115,7 @@ test('from opening to a bill', async () => {
   assert.deepEqual(inv.participants.map((p) => [p.userId, p.amount, p.paid]), [[ANI.id, 20334, false], [BUDI.id, 23333, false], [OWNER.id, 19333, true]]);
   assert.equal(inv.totalAmount, 17000 + 20000 + 16000 + 10000);
   assert.ok(inv.messageId);
-  assert.match(textOf(cards.get('700')), /Udah jadi tagihan/);
+  assert.match(textOf(cards.get('700')), /waktunya bayar/);
 
   // A second submit must not bill everyone twice.
   const twice = await act(OWNER, `ntp|bill|${sid}`, { from: 'panel', fields: { title: 'Ayam', people, extra: '' } });
@@ -150,12 +150,15 @@ test('missing price has to be filled in before billing', async () => {
 
 test('repeat the last order at the new price, once', async () => {
   const first = await open(['Ayam', 'Kopi']);
+  const again = (p) => buttonsOf(p).some((b) => b.label === 'Ulang pesenan terakhir');
+  assert.equal(again(first.o.replies[0]), false);
   assert.match((await act(ANI, `ntp|again|${first.sid}`)).replies[0].content, /Belum ada pesenan lama/);
   await order(ANI, first.sid, 0, { m0: ['Paha'], o0: ['Campur'] });
   await order(ANI, first.sid, 1, { m0: ['Latte'] });
   fs.writeFileSync(process.env.FOOD_MENU_PATH, JSON.stringify({ ...MENUS, Ayam: { ...MENUS.Ayam, items: [{ name: 'Paha', price: 17000 }] } }));
   await new Promise((r) => setTimeout(r, 2));
-  const { sid } = await open(['Ayam']);
+  const { o: opened, sid } = await open(['Ayam']);
+  assert.equal(again(opened.replies[0]), true);
   await act(ANI, `ntp|again|${sid}`);
   await act(ANI, `ntp|again|${sid}`);
   const [o] = N.people(N.getSession(sid));

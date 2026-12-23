@@ -9,7 +9,7 @@
  * interaction guard may have to turn them into an edit, which can't switch a message to V2.
  */
 const {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, LabelBuilder, MessageFlags, ModalBuilder,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, LabelBuilder, MediaGalleryBuilder, MessageFlags, ModalBuilder,
   RoleSelectMenuBuilder, SectionBuilder, SeparatorBuilder, StringSelectMenuBuilder, TextDisplayBuilder,
   TextInputBuilder, TextInputStyle, UserSelectMenuBuilder,
 } = require('discord.js');
@@ -19,6 +19,17 @@ const PREFIX = 'ntp|';
 const YELLOW = 0xf5b301;
 const COLOR = { open: YELLOW, closed: 0x80848e, cancelled: 0x80848e, billed: 0x27ae60 };
 const CARD_BUDGET = 3200;   // Discord allows 4000 characters of text on the whole card
+// Banner per status, served from the public repo so redraws never upload a file.
+const BANNER = {
+  open: 'Siggy jaga warung: mau nitip apa?', closed: 'Siggy: udah tutup, otw beli',
+  billed: 'Siggy: waktunya bayar', cancelled: 'Siggy: gak jadi nitip',
+};
+const bannerUrl = (status) => `https://raw.githubusercontent.com/Decka-tan/siggy-bot/main/discord-bot/assets/nitip/${status}.png`;
+const ICONS = [
+  [/bakso|mie|bakmi|ramen|gacoan/i, '🍜'], [/geprek|ayam|chicken|baput|kuruyuk/i, '🍗'], [/kopi|nescafe|coffee|jiwa/i, '☕'],
+  [/mixue|es krim/i, '🍦'], [/\bteh\b|tea|tianlala|boba/i, '🧋'], [/ketoprak|gado/i, '🥗'], [/padang|warteg|nasi/i, '🍛'],
+];
+const icon = (place) => (ICONS.find(([re]) => re.test(place)) || [0, '🍱'])[1];
 const SEP = '~';            // between the two parts of a select value
 // Bills belong in this channel no matter where the order was opened.
 const INVOICE_CHANNEL = { '1455014277197860908': '1459522899932086420' };
@@ -61,35 +72,40 @@ function orderLines(orders, budget) {
 }
 
 function statusLine(s) {
-  if (s.status === 'billed') return 'Udah jadi tagihan';
-  if (s.status === 'cancelled') return 'Dibatalin';
-  if (s.status === 'closed') return 'Udah ditutup';
   if (!s.deadline) return 'Masih buka';
   const t = Math.floor(s.deadline / 1000);
   return `Tutup <t:${t}:t>, <t:${t}:R>`;
+}
+
+/** A taste of the menu, shown until someone orders there. */
+function menuTeaser(place) {
+  const items = N.getMenu(place)?.items || [];
+  if (!items.length) return 'Tulis sendiri pesenannya';
+  const some = items.slice(0, 3).map((i) => `${md(i.name)} ${N.short(i.price)}`).join(', ');
+  return items.length > 3 ? `${some}, +${items.length - 3} lagi` : some;
 }
 
 function cardComponents(s) {
   const places = N.activePlaces(s);
   const all = N.people(s);
   const open = s.status === 'open';
-  const single = places.length === 1;
   const box = new ContainerBuilder().setAccentColor(COLOR[s.status]);
-
-  box.addTextDisplayComponents(text(`## ${single ? md(places[0].name) : 'Nitip makan'}\nYang beli <@${s.creator.id}>\n${statusLine(s)}`));
+  box.addMediaGalleryComponents(new MediaGalleryBuilder().addItems((i) => i.setURL(bannerUrl(s.status)).setDescription(BANNER[s.status])));
+  box.addTextDisplayComponents(text(`Yang beli <@${s.creator.id}>${open ? `\n${statusLine(s)}` : ''}`));
 
   if (s.status !== 'cancelled') {
     for (const p of places) {
       const here = all.map((o) => ({ ...o, lines: o.lines.filter((l) => l.place === p.name) })).filter((o) => o.lines.length);
-      if (!single) {
-        box.addSeparatorComponents(line());
-        const head = text(`### ${md(p.name)}`);
-        // The button sits next to the place it orders from.
-        if (open) box.addSectionComponents(new SectionBuilder().addTextDisplayComponents(head).setButtonAccessory(button(id('form', s.id, p.index), 'Pesen', ButtonStyle.Success)));
-        else box.addTextDisplayComponents(head);
-      } else box.addSeparatorComponents(line());
-      const list = orderLines(here, CARD_BUDGET / places.length);
-      box.addTextDisplayComponents(text(list || '-# Belum ada yang pesen'));
+      if (!open && !here.length) continue;
+      box.addSeparatorComponents(line());
+      const title = `### ${icon(p.name)} ${md(p.name)}`;
+      // The button sits next to the place it orders from.
+      if (open) {
+        box.addSectionComponents(new SectionBuilder()
+          .addTextDisplayComponents(text(`${title}\n-# ${here.length ? `${here.length} orang` : menuTeaser(p.name)}`))
+          .setButtonAccessory(button(id('form', s.id, p.index), 'Pesen', ButtonStyle.Success)));
+      } else box.addTextDisplayComponents(text(title));
+      if (here.length) box.addTextDisplayComponents(text(orderLines(here, CARD_BUDGET / places.length)));
     }
     if (all.length) {
       const missing = all.filter((o) => N.unpriced(o.lines)).length;
@@ -98,18 +114,15 @@ function cardComponents(s) {
     }
   }
 
-  const buttons = [];
-  if (open) {
-    if (single) buttons.push(button(id('form', s.id, places[0].index), 'Pesen', ButtonStyle.Success));
-    buttons.push(button(id('again', s.id), 'Kayak biasa', ButtonStyle.Primary));
-  }
-  buttons.push(button(id('manage', s.id), 'Atur', ButtonStyle.Secondary));
+  // Green is only for ordering; these two stay quiet.
+  const buttons = open && N.hasHistory(places.map((p) => p.name)) ? [button(id('again', s.id), 'Ulang pesenan terakhir', ButtonStyle.Secondary, '🔁')] : [];
+  buttons.push(button(id('manage', s.id), 'Atur', ButtonStyle.Secondary, '⚙️'));
   box.addActionRowComponents(row(...buttons));
   return [box];
 }
 
 function cardPayload(s) {
-  const ping = s.roles?.length ? [text(`${s.roles.map((r) => `<@&${r}>`).join(' ')} mau nitip apa?`)] : [];
+  const ping = s.roles?.length ? [text(`${s.roles.map((r) => `<@&${r}>`).join(' ')}`)] : [];
   return { components: [...ping, ...cardComponents(s)], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } };
 }
 

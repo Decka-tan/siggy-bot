@@ -288,6 +288,9 @@ function removeLine(id, actorId, key, index, expectName) {
   });
 }
 
+/** Has anyone ordered from one of these places before? */
+const hasHistory = (places) => Object.values(readDB().history).some((h) => places.some((p) => h[p]));
+
 /** Same as last time, at today's prices. Never doubles an order that is already there. */
 function repeatLast(id, who) {
   return updateSession(id, (s, db) => {
@@ -471,6 +474,6 @@ module.exports = {
   readMenus, getMenu, placeNames, menuGroups, menuToText, textToMenu, saveMenu,
   cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
   createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
-  linesFromForm, addLines, removeLine, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, closeDue,
+  linesFromForm, addLines, removeLine, hasHistory, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, closeDue,
   shoppingList, shoppingText, billNames, billText, parseBill, claimBilling, finishBilling, releaseBilling,
 };
