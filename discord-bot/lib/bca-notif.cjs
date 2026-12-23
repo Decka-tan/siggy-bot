@@ -178,7 +178,7 @@ function setupMessages(renew, { finance = require('./bca-finance.cjs'), now = Da
     [
       '📲 **Pasang notif uang masuk di iPhone** (butuh iOS 27)',
       '1. myBCA: **Pengaturan > Notifikasi**, nyalain **Pemasukan**.',
-      '2. Shortcuts: pencet **+**, buka kategori **Automation**, pilih **Notification**. App-nya **myBCA**, filter Message-nya `Pemasukan`.',
+      '2. Shortcuts: pencet **+**, buka kategori **Automation**, pilih **Notification**. App-nya **myBCA**, filter lainnya kosongin, terus pastiin toggle Automation-nya nyala.',
       '3. Tambah aksi **Get Contents of URL**, tempel link di pesan kedua. Pencet **Show More**, terus isi:',
       '   • Method: **POST**',
       '   • Headers: key `Authorization`, value tempel pesan ketiga',
