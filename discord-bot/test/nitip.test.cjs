@@ -267,3 +267,34 @@ test('prices and deadlines as people type them', () => {
   assert.equal(N.parseDeadline('09:00', now), null);
   assert.equal(N.parseDeadline('siang', now), null);
 });
+
+test('someone who is not in the server: picked from past bills, repeated the next day', async () => {
+  const past = invoiceDb.createInvoice('1', '55', OWNER, 'Lama', '2026-01-01');
+  invoiceDb.addParticipants(past.id, [{ userId: BUDI.id, username: 'Budi', amount: 15000 }, { username: 'Pak Joko', amount: 15000 }, { userId: OWNER.id, username: 'owner', amount: 1000 }]);
+  const day1 = await open(['Ayam']);
+  assert.ok(buttonsOf(day1.o.replies[0]).some((b) => b.label === 'Pesenin orang'));
+  const panel = await act(OWNER, `ntp|people|${day1.sid}`);
+  const options = json(panel.replies[0].components)[0].components[0].options;
+  assert.deepEqual(options.map((x) => x.label), ['Budi', 'Pak Joko']);
+
+  // One place, nothing to repeat: straight to the menu.
+  for (const x of options) {
+    const form = (await act(OWNER, `ntp|pickpast|${day1.sid}`, { values: [x.value], from: 'panel' })).modal;
+    const target = form.custom_id.split('|')[4];
+    await order(OWNER, day1.sid, 0, { m0: ['Paha'], o0: [] }, target, 'panel');
+  }
+  // By name, not as a mention that shows up as unknown.
+  assert.match(textOf(cards.get('700')), /\*\*Budi\*\* \*\*15k\*\*/);
+  // The bill still lands on Budi's account.
+  assert.equal(N.billNames(N.getSession(day1.sid))[0].userId, BUDI.id);
+
+  await new Promise((r) => setTimeout(r, 2));
+  const day2 = await open(['Ayam']);
+  for (const x of options) {
+    const p = await act(OWNER, `ntp|pickpast|${day2.sid}`, { values: [x.value], from: 'panel' });
+    const again = buttonsOf(p.updates[0]).find((b) => b.label === 'Ulang pesenan terakhir');
+    await act(OWNER, again.custom_id, { from: 'panel' });
+  }
+  assert.equal(N.total(N.getSession(day2.sid)), 30000);
+  assert.match((await act(ANI, `ntp|again|${day2.sid}|${BUDI.id}`)).replies[0].content, /Cuma yang buka/);
+});

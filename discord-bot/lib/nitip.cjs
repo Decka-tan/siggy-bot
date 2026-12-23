@@ -250,9 +250,11 @@ function mergeInto(order, lines) {
   }
 }
 
+/** People without Discord keep a last order too, under their name. */
+const historyKey = (who) => who.userId || `n:${who.name.toLowerCase()}`;
+
 function remember(db, s, order) {
-  if (!order.userId) return;
-  const mine = (db.history[order.userId] ||= {});
+  const mine = (db.history[historyKey(order)] ||= {});
   for (const p of s.places) {
     const lines = order.lines.filter((l) => l.place === p.name);
     if (lines.length) mine[p.name] = lines;
@@ -269,6 +271,7 @@ function addLines(id, actorId, who, lines) {
     let order = findOrder(s, who.key);
     if (!order) s.orders.push((order = { ...who, lines: [] }));
     if (order.lines.length + lines.length > SELECT_MAX) return { error: 'Kebanyakan, maksimal 25 macam.' };
+    if (actorId === who.key) delete order.byName;
     mergeInto(order, lines);
     remember(db, s, order);
     return { order };
@@ -288,20 +291,48 @@ function removeLine(id, actorId, key, index, expectName) {
   });
 }
 
+/** What this person had last time at the places that are on now. */
+function lastOrder(s, who) {
+  const h = readDB().history[historyKey(who)] || {};
+  return activePlaces(s).flatMap((p) => h[p.name] || []);
+}
+
+/**
+ * People billed in this server lately, the most often billed first: [{ userId, name }].
+ * `idOf` finds the Discord account a written name is linked to.
+ */
+function regulars(invoices, guildId, idOf, now = Date.now()) {
+  const seen = new Map();
+  for (const inv of invoices) {
+    if (inv.guildId !== guildId || now - inv.createdAt > 90 * 24 * 3600e3) continue;
+    for (const p of inv.participants || []) {
+      const name = cut(clean(p.username), 32);
+      if (!name) continue;
+      const userId = /^\d+$/.test(String(p.userId)) ? String(p.userId) : idOf(name) || null;
+      const k = userId || name.toLowerCase();
+      const cur = seen.get(k) || { userId, name, n: 0, at: 0 };
+      cur.n += 1;
+      if (inv.createdAt >= cur.at) { cur.at = inv.createdAt; cur.name = name; }
+      seen.set(k, cur);
+    }
+  }
+  return [...seen.values()].sort((a, b) => b.n - a.n || b.at - a.at).map(({ userId, name }) => ({ userId, name }));
+}
+
 /** Has anyone ordered from one of these places before? */
 const hasHistory = (places) => Object.values(readDB().history).some((h) => places.some((p) => h[p]));
 
 /** Same as last time, at today's prices. Never doubles an order that is already there. */
-function repeatLast(id, who) {
+function repeatLast(id, actorId, who) {
   return updateSession(id, (s, db) => {
-    const no = mayEdit(s, who.userId, who.key);
+    const no = mayEdit(s, actorId, who.key);
     if (no) return { error: no };
     const had = findOrder(s, who.key);
     if (had && linesOf(s, had).length) return { already: true, order: had };
     const lines = [];
     for (const p of activePlaces(s)) {
       const menu = getMenu(p.name);
-      for (const l of db.history[who.userId]?.[p.name] || []) {
+      for (const l of db.history[historyKey(who)]?.[p.name] || []) {
         const now = menu?.items.find((i) => i.name === l.name);
         lines.push({ ...l, price: now ? now.price : l.price });
       }
@@ -474,6 +505,6 @@ module.exports = {
   readMenus, getMenu, placeNames, menuGroups, menuToText, textToMenu, saveMenu,
   cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
   createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
-  linesFromForm, addLines, removeLine, hasHistory, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, closeDue,
+  linesFromForm, addLines, removeLine, hasHistory, lastOrder, regulars, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, closeDue,
   shoppingList, shoppingText, billNames, billText, parseBill, claimBilling, finishBilling, releaseBilling,
 };

@@ -54,7 +54,8 @@ const label = (title, description) => {
 const input = (customId, style = TextInputStyle.Short) => new TextInputBuilder().setCustomId(customId).setStyle(style);
 /** Names go into markdown; a stray * or _ must not eat the rest of the line. */
 const md = (s) => String(s).replace(/([\\*_~|>#[\]()])/g, '\\$1');
-const who = (o) => (o.userId ? `<@${o.userId}>` : `**${md(o.name)}**`);
+// Someone ordered for by name may not be in this server, where a mention would show as unknown.
+const who = (o) => (o.userId && !o.byName ? `<@${o.userId}>` : `**${md(o.name)}**`);
 const problem = (msg) => ({ content: msg, embeds: [], components: [], ephemeral: true, allowedMentions: { parse: [] } });
 
 // ---------- public card ----------
@@ -114,8 +115,9 @@ function cardComponents(s) {
     }
   }
 
-  // Green is only for ordering; these two stay quiet.
-  const buttons = open && N.hasHistory(places.map((p) => p.name)) ? [button(id('again', s.id), 'Ulang pesenan terakhir', ButtonStyle.Secondary, '🔁')] : [];
+  // Green is only for ordering; these stay quiet.
+  if (open && N.hasHistory(places.map((p) => p.name))) box.addActionRowComponents(row(button(id('again', s.id), 'Ulang pesenan terakhir', ButtonStyle.Secondary, '🔁')));
+  const buttons = open ? [button(id('people', s.id), 'Pesenin orang', ButtonStyle.Secondary, '👥')] : [];
   buttons.push(button(id('manage', s.id), 'Atur', ButtonStyle.Secondary, '⚙️'));
   box.addActionRowComponents(row(...buttons));
   return [box];
@@ -273,6 +275,10 @@ function orderPanel(s, key, actorId, note) {
         .addOptions(order.lines.map((l, i) => ({ l, i })).filter(({ l }) => lines.includes(l))
           .map(({ l, i }) => ({ label: N.cut(N.lineText(l), 100), value: N.cut(`${i}${SEP}${l.name}`, 100), description: l.price == null ? 'Harga nyusul' : N.rp(l.price) })))));
     }
+    const more = [];
+    if (!mine && !lines.length && order && N.lastOrder(s, order).length) more.push(button(id('again', s.id, key), 'Ulang pesenan terakhir', ButtonStyle.Primary, '🔁'));
+    if (!mine) more.push(button(id('people', s.id), 'Orang lain lagi', ButtonStyle.Secondary, '👥'));
+    if (more.length) components.push(row(...more));
   }
   return { content: '', embeds: [embed], components, ephemeral: true };
 }
@@ -302,23 +308,33 @@ function managePanel(s, note) {
     const first = s.status === 'open'
       ? [button(id('close', s.id), 'Tutup nitip', all.length ? ButtonStyle.Primary : ButtonStyle.Secondary)]
       : [button(id('billform', s.id), 'Jadiin tagihan', ButtonStyle.Success).setDisabled(!all.length), button(id('reopen', s.id), 'Buka lagi', ButtonStyle.Secondary)];
-    rows.push(row(...first, button(id('people', s.id), 'Pesenan orang', ButtonStyle.Secondary)));
+    rows.push(row(...first, button(id('people', s.id), 'Pesenin orang', ButtonStyle.Secondary)));
     rows.push(row(button(id('setupform', s.id), 'Ganti tempat atau jam', ButtonStyle.Secondary), button(id('cancel', s.id), 'Batalin', ButtonStyle.Danger)));
   }
   return { content: '', embeds: [embed], components: rows, ephemeral: true };
 }
 
+/** Who to order for: people who already ordered, then the regulars from past bills. */
 function peoplePanel(s) {
-  const rows = [
-    row(new UserSelectMenuBuilder().setCustomId(id('pick', s.id)).setPlaceholder('Pilih orang di server')),
-  ];
-  const had = s.orders.filter((o) => N.linesOf(s, o).length).slice(0, 25);
-  if (had.length) {
-    rows.push(row(new StringSelectMenuBuilder().setCustomId(id('pickhad', s.id)).setPlaceholder('Yang udah pesen')
-      .addOptions(had.map((o) => ({ label: N.cut(o.name, 100), value: o.key, description: N.cut(N.linesOf(s, o).map(N.lineText).join(', '), 100) })))));
+  const { readDB } = require('../utils/invoice-db.cjs');
+  const { getDiscordIdByName } = require('../utils/payment-db.cjs');
+  const had = N.people(s);
+  const taken = (p) => p.userId === s.creator.id || had.some((o) => (p.userId ? o.userId === p.userId : o.name.toLowerCase() === p.name.toLowerCase()));
+  const past = N.regulars(Object.values(readDB().invoices), s.guildId, getDiscordIdByName).filter((p) => !taken(p));
+  const option = (name, value, lines) => ({ label: N.cut(name, 100), value: N.cut(value, 100), ...(lines.length ? { description: N.cut(lines.map(N.lineText).join(', '), 100) } : {}) });
+
+  const rows = [];
+  if (past.length) {
+    rows.push(row(new StringSelectMenuBuilder().setCustomId(id('pickpast', s.id)).setPlaceholder('Siapa yang nitip?')
+      .addOptions(past.slice(0, N.SELECT_MAX).map((p) => option(p.name, `${p.userId || ''}${SEP}${p.name}`, N.lastOrder(s, p))))));
   }
-  rows.push(row(button(id('guestform', s.id), 'Gak ada di Discord', ButtonStyle.Secondary), button(id('manage', s.id, 'back'), 'Balik', ButtonStyle.Secondary)));
-  return { content: '', embeds: [new EmbedBuilder().setColor(YELLOW).setTitle('Pesenan siapa?').setDescription('Buat mesenin atau ngubah pesenan orang lain.')], components: rows, ephemeral: true };
+  if (had.length) {
+    rows.push(row(new StringSelectMenuBuilder().setCustomId(id('pickhad', s.id)).setPlaceholder('Ubah pesenan yang udah masuk')
+      .addOptions(had.slice(0, N.SELECT_MAX).map((o) => option(o.name, o.key, o.lines)))));
+  }
+  rows.push(row(new UserSelectMenuBuilder().setCustomId(id('pick', s.id)).setPlaceholder('Cari orang di server')));
+  rows.push(row(button(id('guestform', s.id), 'Ketik nama baru', ButtonStyle.Secondary)));
+  return { content: '', embeds: [new EmbedBuilder().setColor(YELLOW).setTitle('Pesenin siapa?').setDescription('Orangnya gak harus ada di server ini.')], components: rows, ephemeral: true };
 }
 
 // ---------- handlers ----------
@@ -489,9 +505,11 @@ async function handleNitipInteraction(interaction) {
     }
     case 'order': return submitOrder(interaction, s, args);
     case 'again': {
-      const r = N.repeatLast(sid, personOf(interaction.user, interaction.member));
+      const person = args[0] ? N.findOrder(s, args[0]) : personOf(interaction.user, interaction.member);
+      if (!person) return refuse(interaction, 'Orangnya gak ketemu, pilih ulang.');
+      const r = N.repeatLast(sid, me, { key: person.key, userId: person.userId, name: person.name });
       if (r.error) return refuse(interaction, r.error);
-      await show(interaction, orderPanel(r.session, me, me, r.already ? 'Lo udah pesen.' : 'Kecatet, sama kayak terakhir.'));
+      await show(interaction, orderPanel(r.session, person.key, me, r.already ? 'Udah pesen.' : 'Kecatet, sama kayak terakhir.'));
       return r.already ? undefined : refreshCard(client, sid);
     }
     case 'rm': {
@@ -507,7 +525,7 @@ async function handleNitipInteraction(interaction) {
   if (action === 'manage' && me !== s.creator.id) return show(interaction, orderPanel(s, me, me));
 
   // Everything below is for whoever opened it.
-  if (me !== s.creator.id) return refuse(interaction, `Ini cuma buat <@${s.creator.id}> yang buka nitipnya.`);
+  if (me !== s.creator.id) return refuse(interaction, `Ini cuma buat <@${s.creator.id}> yang buka nitipnya. Mau nitipin orang? Bilang aja ke situ.`);
   switch (action) {
     case 'manage': return show(interaction, managePanel(s));
     case 'close': case 'reopen': case 'cancel': {
@@ -517,15 +535,29 @@ async function handleNitipInteraction(interaction) {
       return refreshCard(client, sid);
     }
     case 'people': return show(interaction, peoplePanel(s));
-    case 'pick': case 'pickhad': {
-      const key = interaction.values[0];
+    case 'pick': case 'pickhad': case 'pickpast': {
+      let key = interaction.values[0];
+      if (action === 'pickpast') {
+        const [userId, ...rest] = key.split(SEP);
+        const name = rest.join(SEP);
+        const r = userId ? N.ensurePerson(sid, me, { key: userId, userId, name, byName: true }) : N.guestKey(sid, me, name);
+        if (r.error) return refuse(interaction, r.error);
+        key = userId || r.key;
+      }
       if (action === 'pick') {
         const user = interaction.users.get(key);
         if (user.bot) return refuse(interaction, 'Itu bot, gak makan.');
         const r = N.ensurePerson(sid, me, personOf(user, interaction.members?.get(key)));
         if (r.error) return refuse(interaction, r.error);
       }
-      return show(interaction, orderPanel(N.getSession(sid), key, me));
+      const now = N.getSession(sid);
+      const order = N.findOrder(now, key);
+      const places = N.activePlaces(now);
+      // One place and nothing to repeat: the menu form is the only sensible next step.
+      if (places.length === 1 && !N.linesOf(now, order).length && !N.lastOrder(now, order).length) {
+        return interaction.showModal(orderModal(now, places[0], key));
+      }
+      return show(interaction, orderPanel(now, key, me));
     }
     case 'guestform':
       return interaction.showModal(new ModalBuilder().setCustomId(id('guest', sid)).setTitle('Pesenin orang')
