@@ -222,16 +222,19 @@ test('friendsShares: one bill paid in several goes', () => {
 
 test('a sync asked for by DM is answered: refused login, hold, then success; a web click is not', async () => {
   const s = await start();
-  const ask = async (reason) => { s.queue.request(reason); return (await fetch(`${s.base}/api/finance/sync-poll?wait=1`)).json(); };
+  const ask = async (reason) => { if (reason === 'dm') fin._updateLedger((l) => { l.syncAsk = Date.now(); }); s.queue.request(reason); return (await fetch(`${s.base}/api/finance/sync-poll?wait=1`)).json(); };
   const fail = (message) => post(s.base, '/api/finance/sync-statement', { status: 'error', message });
   try {
     await ask('dm');
     await fail('auto-login failed: Auto-login did not reach dashboard: login_required');
-    assert.match(s.dms.pop(), /gagal\. myBCA nolak login otomatis, coba lagi sejam lagi/);
+    assert.match(s.dms.pop(), /gagal\. myBCA nolak login otomatis, coba lagi jam \d\d\.\d\d WIB/);
     await ask('dm');
-    await fail('auto-login failed: auto-login on hold until 13:50 after myBCA refused it; log in by hand to resume now');
-    assert.match(s.dms.pop(), /coba lagi jam 13\.50 WIB/);
-    assert.match(fin.webData().lastLiveSync.problem, /13\.50/);
+    const clock = (ms) => new Date(ms + 7 * 3600e3).toISOString().slice(11, 16);
+    const until = Date.now() + 40 * 60e3;
+    await fail(`auto-login failed: auto-login on hold until ${clock(until)} after myBCA refused it; log in by hand to resume now`);
+    const told = new RegExp(`coba lagi jam ${clock(until + 60e3).replace(':', '\\.')} WIB`);
+    assert.match(s.dms.pop(), told);
+    assert.match(fin.webData().lastLiveSync.problem, told);
     await ask('dm');
     await post(s.base, '/api/finance/sync-statement', { status: 'ok', end: today(), statement: { transactions: [] } });
     assert.match(s.dms.pop(), /beres, gak ada transaksi baru/);
@@ -241,4 +244,100 @@ test('a sync asked for by DM is answered: refused login, hold, then success; a w
     await fail('auto-login failed: x'); // nobody asked
     assert.equal(s.dms.length, 0);
   } finally { await s.close(); }
+});
+
+test('sync: a forgotten request expires, and "sync" by DM always gets one answer', async () => {
+  const nud = require('../lib/bca-nudges.cjs');
+  const clock = { t: Date.now() };
+  const q = createSyncQueue({ debounceMs: 0, cooldownMs: 0, now: () => clock.t });
+  q.request('web');
+  clock.t += 10 * 3600e3;
+  assert.equal((await q.wait(0).promise).triggered, false);
+  assert.equal(q.status().pending, false);
+
+  const s = await start();
+  const told = [];
+  const tick = (now) => nud.tick({ finance: fin, now, send: async (m) => { told.push(m.content); } });
+  const refused = { status: 'login_required' };
+  try {
+    assert.match(fin.syncCommandText(), /Hasilnya gw kabarin/);
+    require('../lib/bca-sync.cjs').queue.reset();
+    await tick(Date.now() + 60e3);
+    assert.equal(told.length, 0); // still time to answer
+    await post(s.base, '/api/finance/sync-statement', { status: 'error', message: 'auto-login failed' }); // this queue never handed it out: bot restarted
+    assert.match(s.dms.pop(), /gagal.*coba lagi jam \d\d\.\d\d WIB/);
+    await tick(Date.now() + 3600e3);
+    assert.equal(told.length, 0);
+
+    fin.syncCommandText();
+    require('../lib/bca-sync.cjs').queue.reset();
+    await tick(Date.now() + 7 * 60e3);
+    await tick(Date.now() + 12 * 60e3);
+    assert.equal(told.length, 1);
+    assert.match(told[0], /gak nyampe/);
+
+    // The login DM is held back for an hour, but not when he just asked.
+    for (const by of ['web', 'dm']) {
+      if (by === 'dm') fin._updateLedger((l) => { l.syncAsk = Date.now(); });
+      s.queue.request(by);
+      await fetch(`${s.base}/api/finance/sync-poll?wait=1`);
+      await post(s.base, '/api/finance/sync-statement', refused);
+    }
+    assert.equal(s.dms.filter((m) => /belum login/.test(m)).length, 2);
+  } finally { await s.close(); }
+});
+
+test('sync: requests that overlap or fail to report still give a DM exactly one true answer', async () => {
+  const nud = require('../lib/bca-nudges.cjs');
+  const clock = { t: Date.now() };
+  const q = createSyncQueue({ debounceMs: 0, cooldownMs: 0, now: () => clock.t });
+  q.request('web');
+  clock.t += 150e3;
+  q.request('dm'); // a fresh request does not inherit the age of the old one
+  clock.t += 35e3;
+  assert.equal((await q.wait(0).promise).triggered, true);
+
+  const ok = { status: 'ok', end: today(), statement: { transactions: [] } };
+  const askDm = () => fin._updateLedger((l) => { l.syncAsk = Date.now(); });
+  const hand = async (s, by) => { s.queue.request(by); await fetch(`${s.base}/api/finance/sync-poll?wait=1`); };
+  const late = async () => { const out = []; await nud.tick({ finance: fin, now: Date.now() + 10 * 60e3, send: async (m) => { out.push(m.content); } }); return out; };
+  const s = await start();
+  try {
+    askDm(); // lapsed or lost, then a web click works: that is his answer
+    await hand(s, 'web');
+    await post(s.base, '/api/finance/sync-statement', ok);
+    assert.match(s.dms.pop(), /beres/);
+    assert.deepEqual(await late(), []);
+
+    await hand(s, 'web'); // already running when he asks: its result is not his
+    await new Promise((r) => setTimeout(r, 5));
+    askDm();
+    await post(s.base, '/api/finance/sync-statement', ok);
+    assert.equal(s.dms.length, 0);
+    await hand(s, 'dm');
+    await post(s.base, '/api/finance/sync-statement', ok);
+    assert.equal(s.dms.length, 1);
+    assert.deepEqual(await late(), []);
+  } finally { await s.close(); }
+
+  // The answer could not be sent: he still hears about it.
+  const handle = createHandler({ finance: fin, queue: createSyncQueue(), notifyOwner: async () => { throw new Error('Discord down'); } });
+  const server = http.createServer((a, b) => handle(a, b, new URL(a.url, 'http://x')));
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    askDm();
+    assert.equal((await post(`http://127.0.0.1:${server.address().port}`, '/api/finance/sync-statement', ok)).status, 200);
+    assert.match((await late())[0], /gak nyampe/);
+  } finally { await new Promise((r) => server.close(r)); }
+});
+
+test('syncProblem: the retry time is a clock time and runs out', () => {
+  const at = wibAt('2026-12-21', 8);
+  for (const [message, time] of [['auto-login failed: please try again', /coba lagi jam 09\.00 WIB/], ['on hold until 09:00', /coba lagi jam 09\.01 WIB/]]) {
+    assert.match(fin.syncProblem({ status: 'error', message, at }, at + 60e3), time);
+    assert.match(fin.syncProblem({ status: 'error', message, at }, at + 6 * 3600e3), /udah bisa dicoba lagi/);
+  }
+  assert.match(fin.syncProblem({ status: 'error', message: 'on hold until 00:20', at: wibAt('2026-12-21', 23.5) }, wibAt('2026-12-21', 23.6)), /00\.21/);
+  // He retries a few seconds early: the hold ends within this minute, not tomorrow.
+  assert.match(fin.syncProblem({ status: 'error', message: 'on hold until 09:00', at: wibAt('2026-12-21', 9) + 5e3 }, wibAt('2026-12-21', 9) + 90e3), /udah bisa/);
 });

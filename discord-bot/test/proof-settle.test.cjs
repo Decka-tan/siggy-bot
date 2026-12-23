@@ -203,7 +203,9 @@ test('statement: no alarm in the first three hours, one alarm after, undo works'
   await dm(receipt(16000));
   sent = [];
   await sync([], 1);
-  assert.equal(sent.length, 0);
+  await sync([], 2);
+  assert.equal(sent.length, 1); // he asked, so he hears it is not there yet
+  assert.match(sent.pop().content, /belum keliatan di mutasi.*abis jam \d\d\.\d\d/);
   await sync([], 4);
   await sync([], 5);
   assert.equal(sent.length, 1);
@@ -214,6 +216,20 @@ test('statement: no alarm in the first three hours, one alarm after, undo works'
   await sync([], 6);
   assert.equal(to(OWNER).length, 1);
 });
+test('statement: a proof no sync could check in time is reported once, with undo', async () => {
+  bills([{ amount: 16000 }]);
+  await dm(receipt(16000));
+  assert.match(to(OWNER)[0].content, /belum dicek ke bank. Bales `sync` besok/);
+  sent = [];
+  fin._updateLedger((l) => { for (const p of Object.values(l.proofs)) p.at -= 30 * 86400e3; }); // before the window of the sync
+  await sync([]);
+  await sync([]);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].content, /Rp ?16\.000 dari @budi88 belum kebukti masuk/);
+  assert.match(await press(sent[0], /undo/), /Dibalikin jadi belum lunas/);
+  assert.deepEqual(paid(), [false]);
+});
+
 test('statement: right amount from an unknown name asks, and the answer is remembered', async () => {
   bills([{ amount: 16000 }]);
   await dm(receipt(16000));

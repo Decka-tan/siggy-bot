@@ -31,6 +31,7 @@ const FEE_MAX = 6_500; // transfer fee the myBCA email adds to the amount
 const ROUND = 10_000;
 const MAX_REMINDERS = 3;
 const SYNC_DEAD_MS = 12 * 3600e3;
+const SYNC_LOST_MS = 6 * 60e3; // longer than a request waits plus a slow login
 const KEEP_MS = 120 * DAY_MS;
 const SAVINGS = 'Tabungan';
 const FIXED = ['Transfer ke Ortu', 'Kos', SAVINGS];
@@ -201,8 +202,11 @@ function newSalary(finance, ledger, now) {
   const found = finance.salaryPayer(ledger);
   if (!found) return [];
   const payer = letters(found.payer);
-  const credits = finance.liveView(ledger).filter((r) => r.dir === 'in' && r.amount >= SALARY_MIN && now - r.at <= 5 * DAY_MS
-    && ` ${letters(`${r.party || ''} ${r.desc || ''}`)} `.includes(` ${payer} `));
+  // A phone notification without a readable sender counts when it lands around payday and is salary-sized.
+  const usual = [...found.paid.values()].sort((a, b) => b.at - a.at)[0].amount;
+  const looksPaid = (r) => { const d = Number(dayOf(r.at).slice(8)); return r.named === false && r.amount >= usual / 2 && (d <= 3 || d >= daysIn(monthOf(r.at)) - 1); };
+  const credits = [...finance.liveView(ledger), ...finance.notifRows(ledger)].filter((r) => r.dir === 'in' && r.amount >= SALARY_MIN && now - r.at <= 5 * DAY_MS
+    && (` ${letters(`${r.party || ''} ${r.desc || ''}`)} `.includes(` ${payer} `) || looksPaid(r)));
   const paydays = stateOf(ledger).paydays;
   const seen = new Set(pairRows(paydays.flatMap((p) => p.credits), credits).values());
   // "gajian <balance>" already counted whatever had landed by that day.
@@ -211,18 +215,19 @@ function newSalary(finance, ledger, now) {
 }
 
 /** The payday record and its DM for a given balance. */
-function paydayAsk(goal, balance, now, credits = []) {
+function paydayAsk(goal, balance, now, credits = [], { guess = false, manual = false } = {}) {
   const keep = goal.living + goal.fixed;
   const ask = Math.max(0, Math.floor((balance - keep) / ROUND) * ROUND);
   const plan = planOf(goal, monthOf(now));
-  const p = { id: newId(), at: now, credits: credits.map((c) => ({ txId: c.id, amount: c.amount, at: c.at })), manual: !credits.length, ask, status: ask ? 'open' : 'none', reminders: 0, lastAt: now };
+  const p = { id: newId(), at: now, credits: credits.map((c) => ({ txId: c.id, amount: c.amount, at: c.at })), manual, ask, status: ask ? 'open' : 'none', reminders: 0, lastAt: now };
   const head = credits.length ? `💰 **Gaji masuk ${rp(credits.reduce((s, c) => s + c.amount, 0))}.** Saldo lu ${rp(balance)}.` : `💰 **Gajian.** Saldo lu ${rp(balance)}.`;
   const short = plan > ask ? `\nRencana bulan ini ${rp(plan)}, jadi kurang ${rp(plan - ask)}.` : '';
   const body = ask
     ? `Sisain ${rp(keep)} buat hidup sebulan (harian, kos, ortu).\n**Pindahin ${rp(ask)} ke tabungan sekarang**, sebelum kepake.${short}`
     : `Hidup sebulan butuh ${rp(keep)}, jadi bulan ini gak ada yang bisa ditabung.${short}`;
+  const check = guess ? '\n-# Saldonya perkiraan. Kalau beda, bales `gajian <saldo>`, gw itung ulang.' : '';
   const commit = (l) => { const s = stateOf(l); for (const x of s.paydays) if (x.status === 'open') x.status = 'replaced'; s.paydays.push(p); };
-  return { msg: message(`${head}\n${body}`, ask ? payButtons(p) : []), commit };
+  return { msg: message(`${head}\n${body}${check}`, ask ? payButtons(p) : []), commit };
 }
 
 /**
@@ -241,8 +246,17 @@ function due(finance, ledger, now, { agentOnline = false, autoSync = false } = {
 
   if (goal && awake) {
     const credits = newSalary(finance, ledger, now);
-    if (credits.length) {
-      out.push(paydayAsk(goal, finance.estimateBalance(now, ledger)?.estimate ?? 0, now, credits));
+    const est = credits.length ? finance.estimateBalance(now, ledger) : null;
+    if (est?.source === 'live') {
+      out.push(paydayAsk(goal, est.estimate, now, credits, { guess: now - est.liveAt >= 6 * 3600e3 }));
+    } else if (credits.length) {
+      // No bank balance to add the salary to: any amount to save would be made up.
+      if (n.payAsk !== today) {
+        out.push({
+          msg: message(`💰 **Gaji masuk ${rp(credits.reduce((s, c) => s + c.amount, 0))}.** Saldo lu sekarang gw gak tau, mutasinya udah lama gak kebaca. Bales \`gajian <saldo sekarang>\`, contoh \`gajian 8jt\`, atau \`sync\`, nanti gw itungin yang harus dipindahin ke tabungan.`),
+          commit: (l) => { stateOf(l).payAsk = today; },
+        });
+      }
     } else if (hour >= 9) {
       const p = n.paydays.find((x) => x.status === 'open' && x.reminders < MAX_REMINDERS && dayOf(x.lastAt) < today);
       if (p) {
@@ -286,6 +300,11 @@ function due(finance, ledger, now, { agentOnline = false, autoSync = false } = {
     const lines = [`💍 **Tabungan nikah, ${monthName(month)}**`, `Bulan ini masuk ${rp(put)}, rencananya ${rp(planOf(goal, month))}.`, ...progressLines(goal, now)];
     if (extra.length) lines.push(`Belanja di luar rencana: ${extra.length}x, ${rp(extra.reduce((s, b) => s + b.amount, 0))}.`);
     out.push({ msg: message(lines.join('\n')), commit: (l) => { stateOf(l).monthly = month; } });
+  }
+
+  // He was promised an answer to his `sync`, and none came (agent down, bot restarted, upload lost).
+  if (ledger.syncAsk && now - ledger.syncAsk >= SYNC_LOST_MS) {
+    out.push({ msg: message('❌ Hasil sync BCA yang lu minta gak nyampe. Bales `sync` buat coba lagi.'), commit: (l) => { l.syncAsk = null; } });
   }
 
   const sync = ledger.lastLiveSync;
@@ -430,11 +449,13 @@ function command(arg, { finance = require('./bca-finance.cjs'), now = Date.now()
 
 /** `gajian 8jt`: salary is in and the balance is now 8 jt. Returns a message with the payday buttons, or text. */
 function paydayCommand(arg, { finance = require('./bca-finance.cjs'), now = Date.now() } = {}) {
-  const goal = finance.loadLedger().goal;
+  const ledger = finance.loadLedger();
+  const goal = ledger.goal;
   if (!goal) return 'Target tabungannya belum diisi.';
   const balance = parseRupiah(arg);
   if (!balance) return 'Tulis saldo lu sekarang, contoh `gajian 8jt`.';
-  const { msg, commit } = paydayAsk(goal, balance, now);
+  // Keep what is already known to have landed, or the bank's row for it asks again tomorrow.
+  const { msg, commit } = paydayAsk(goal, balance, now, newSalary(finance, ledger, now), { manual: true });
   finance._updateLedger(commit);
   return msg;
 }

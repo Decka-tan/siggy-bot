@@ -1,7 +1,7 @@
 // node --test lib/mybca-sync-proxy.test.ts  (Node 22.6+ strips the types)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkBearer, proxySyncPoll, proxySyncStatement } from './mybca-sync-proxy.ts';
+import { checkBearer, proxyNotif, proxySyncPoll, proxySyncStatement } from './mybca-sync-proxy.ts';
 
 const TOKEN = 'test-sync-token-0123456789abcdef';
 const calls: { url: string; init: any }[] = [];
@@ -60,4 +60,21 @@ test('sync-statement: auth, body checks, forward', async () => {
 test('bot down = 502, not a crash', async () => {
   const down = (async () => { throw new Error('ECONNREFUSED'); }) as unknown as typeof fetch;
   assert.equal((await proxySyncPoll(req('/api/finance/sync-poll', `Bearer ${TOKEN}`), deps({ fetch: down }))).status, 502);
+});
+
+const CODE = 'A'.repeat(43);
+test('notif: only something shaped like a code reaches the bot, which decides', async () => {
+  calls.length = 0;
+  const post = (auth?: string, body = '{"text":"x"}', over = {}) => proxyNotif(req('/api/finance/notif', auth, { method: 'POST', body }), deps(over));
+  assert.equal((await post()).status, 401);
+  assert.equal((await post('Bearer short')).status, 401);
+  assert.equal((await post(`Bearer ${CODE}`, '{}', { botToken: '' })).status, 503);
+  assert.equal((await post(`Bearer ${CODE}`, 'a'.repeat(9000))).status, 413);
+  assert.equal(calls.length, 0);
+  assert.equal((await post(`Bearer ${CODE}`)).status, 200);
+  assert.equal(calls[0].url, 'http://bot.test/api/finance/notif');
+  assert.equal(calls[0].init.headers['x-notif-token'], CODE);
+  assert.equal(calls[0].init.headers['x-siggy-token'], 'internal-test');
+  const denied = (async () => new Response('{"error":"unauthorized"}', { status: 401 })) as unknown as typeof fetch;
+  assert.equal((await post(`Bearer ${CODE}`, '{}', { fetch: denied })).status, 401);
 });

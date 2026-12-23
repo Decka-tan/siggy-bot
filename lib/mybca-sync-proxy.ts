@@ -1,7 +1,8 @@
 // Public door for the myBCA agent on the owner's PC:
 //   GET  /api/finance/sync-poll?wait=25   long-poll for a sync trigger
 //   POST /api/finance/sync-statement      upload what the agent read
-// Both need `Authorization: Bearer <MYBCA_SYNC_TOKEN>`. No token configured on
+//   POST /api/finance/notif               the owner's iPhone, see proxyNotif
+// The first two need `Authorization: Bearer <MYBCA_SYNC_TOKEN>`. No token configured on
 // the server = the door is shut (503), never open. The bot behind it only
 // listens to this container with INTERNAL_API_TOKEN (x-siggy-token).
 //
@@ -17,6 +18,7 @@ export type ProxyDeps = {
 };
 
 export const MAX_STATEMENT_BYTES = 512 * 1024;
+export const MAX_NOTIF_BYTES = 8 * 1024;
 const MAX_WAIT_S = 30;
 
 const json = (status: number, body: unknown) =>
@@ -77,6 +79,46 @@ export async function proxySyncStatement(req: Request, deps: ProxyDeps): Promise
       headers: { 'Content-Type': 'application/json', 'x-siggy-token': deps.botToken! },
       body: text,
       signal: AbortSignal.timeout(20_000),
+    });
+    return json(res.status, await res.json().catch(() => ({})));
+  } catch {
+    return json(502, { error: 'bot unreachable' });
+  }
+}
+
+/** Body text, or null as soon as it grows past the limit (content-length can lie or be missing). */
+async function readCapped(req: Request, limit: number): Promise<string | null> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = req.body?.getReader();
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > limit) { await reader.cancel().catch(() => {}); return null; }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * A myBCA notification from the owner's iPhone. The bot hands out this token
+ * (DM "notif iphone") and keeps its hash, so it is passed on, not checked here;
+ * anything that doesn't look like one is turned away without waking the bot.
+ */
+export async function proxyNotif(req: Request, deps: Omit<ProxyDeps, 'syncToken'>): Promise<Response> {
+  const token = /^Bearer\s+([A-Za-z0-9_-]{43})\s*$/i.exec(req.headers.get('authorization') || '')?.[1];
+  if (!token) return json(401, { error: 'unauthorized' });
+  if (!deps.botToken) return json(503, { error: 'bot link not configured' });
+  const text = await readCapped(req, MAX_NOTIF_BYTES);
+  if (text === null) return json(413, { error: 'too large' });
+  const f = deps.fetch || fetch;
+  try {
+    const res = await f(deps.botUrl('/api/finance/notif'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-siggy-token': deps.botToken, 'x-notif-token': token },
+      body: text,
+      signal: AbortSignal.timeout(15_000),
     });
     return json(res.status, await res.json().catch(() => ({})));
   } catch {

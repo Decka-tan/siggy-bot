@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { Bill, FinanceData, Statement, StRow, Tx } from './lib';
+import { syncAnswered } from './sync-answered';
 import { TAB_ICONS } from './tab-icons';
 
 // WIB helpers. Every timestamp is epoch ms; shift by +7h and read UTC fields.
@@ -574,7 +575,7 @@ function HeroCard({ data }: { data: FinanceData }) {
   // preference never flashes the balance on open.
   const [hidden, setHidden] = useState<boolean | null>(null);
   const [showCalc, setShowCalc] = useState(false);
-  const [state, setState] = useState<'idle' | 'busy' | 'sent' | 'fail'>('idle');
+  const [state, setState] = useState<'idle' | 'busy' | 'sent' | 'fail' | 'lost'>('idle');
   useEffect(() => { try { setHidden(localStorage.getItem(HIDE_KEY) === '1'); } catch { setHidden(false); } }, []);
   const toggle = () => {
     const next = !hidden;
@@ -582,32 +583,34 @@ function HeroCard({ data }: { data: FinanceData }) {
     try { localStorage.setItem(HIDE_KEY, next ? '1' : '0'); } catch { /* private mode */ }
   };
   const last = data.lastLiveSync;
-  // After "Sync BCA": re-read the page every 3 s until a newer sync shows up (or 90 s pass).
-  const waitFrom = useRef<string | number | null | undefined>(undefined);
+  // After "Sync BCA": re-read the page every 3 s until the outcome of this click shows up.
+  // A request waits up to 3 minutes for the agent, then the login takes a while.
+  const askedAt = useRef<number | null>(null);
   const poll = useRef<{ timer?: ReturnType<typeof setInterval>; stop?: ReturnType<typeof setTimeout> }>({});
   const stopPolling = () => {
     clearInterval(poll.current.timer);
     clearTimeout(poll.current.stop);
     poll.current = {};
-    waitFrom.current = undefined;
   };
   useEffect(() => stopPolling, []);
   useEffect(() => {
-    if (waitFrom.current !== undefined && (last?.at ?? null) !== waitFrom.current) {
+    if (askedAt.current !== null && syncAnswered(askedAt.current, data.liveSync, data.lastLiveSync)) {
+      askedAt.current = null; // also when it comes in after "gak ada kabar"
       stopPolling();
       setState('idle');
     }
-  }, [last?.at]);
+  }, [data]);
   async function sync() {
     setState('busy');
     try {
       const res = await fetch('/invoice/keuangan/sync', { method: 'POST' });
       if (!res.ok) throw new Error(String(res.status));
+      const { requestedAt } = await res.json();
       setState('sent');
       stopPolling();
-      waitFrom.current = last?.at ?? null;
+      askedAt.current = Number(requestedAt) || 0;
       poll.current.timer = setInterval(() => router.refresh(), 3_000);
-      poll.current.stop = setTimeout(() => { stopPolling(); router.refresh(); setState('idle'); }, 90_000);
+      poll.current.stop = setTimeout(() => { stopPolling(); router.refresh(); setState('lost'); }, 6 * 60_000);
     } catch {
       setState('fail');
     }
@@ -641,7 +644,8 @@ function HeroCard({ data }: { data: FinanceData }) {
             <p className={failed ? 'font-semibold text-[#8A1C00]' : ''}>Sync {lastTxt}</p>
             {failed && last.problem && <p>{last.problem}</p>}
             <p>
-              {state === 'sent' ? 'Diminta, halaman ke-refresh sendiri'
+              {state === 'sent' ? (agent?.agentOnline === false && agent.pending ? 'Agent lagi gak nyambung, ditungguin 3 menit' : 'Diminta, halaman ke-refresh sendiri')
+                : state === 'lost' ? <span className="font-semibold text-[#8A1C00]">Gak ada kabar dari agent, coba lagi nanti</span>
                 : state === 'fail' ? <span className="font-semibold text-[#8A1C00]">Gagal minta sync, coba lagi</span>
                   : agent?.agentOnline ? 'Agent nyambung' : agent?.lastPollMs ? `Agent terakhir ${dayLabel(agent.lastPollMs)} ${timeLabel(agent.lastPollMs)}` : 'Agent belum nyambung'}
             </p>
@@ -671,6 +675,7 @@ function HeroCard({ data }: { data: FinanceData }) {
               {live ? (
                 <>
                   <EstRow label={`Saldo myBCA waktu sync ${dayLabel(est.liveAt!)} ${timeLabel(est.liveAt!)} WIB`} value={masked ? '••••' : rp(est.liveBalance!)} />
+                  {!!est.notifIn && <EstRow label="Masuk sesudahnya (dari notif iPhone)" value={`+${rp(est.notifIn)}`} tone="in" />}
                   {est.out > 0 && <EstRow label={`Keluar myBCA sesudahnya (${est.outCount} transaksi)`} value={`−${rp(est.out)}`} />}
                 </>
               ) : (

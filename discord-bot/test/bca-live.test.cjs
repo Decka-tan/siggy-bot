@@ -126,7 +126,7 @@ test('recap and web data include live money in and out', () => {
   const [y, m, d] = day.split('-');
   fin.ingestLiveStatement({ status: 'ok', end: day, statement: { transactions: [R(`${d}/${m}`, 'C', 123000, 'ALICE CONTOH'), R(`${d}/${m}`, 'D', 4000, 'TOKO CONTOH')] } });
   const text = fin.recapText('hari');
-  assert.match(text, /mutasi myBCA \(live\)/);
+  assert.match(text, /Menurut mutasi myBCA/);
   assert.match(text, /Masuk: \*\*Rp123\.000\*\*/);
   const web = fin.webData();
   assert.equal(web.live.length, 2);

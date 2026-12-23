@@ -188,7 +188,7 @@ async function announce(client, payer, creatorId, image, rec, deps) {
     const owner = await client.users.fetch(creatorId);
     const dm = {
       content: `🤖 **Lunas otomatis: ${rp(rec.amount)} dari @${payer.username}**\n${itemLines(rec.items)}\n\n` +
-        'Nominal di bukti cocok. Uangnya Siggy cek pas sync myBCA berikutnya, kalau gak ketemu kamu dikabarin.',
+        'Nominal di bukti cocok, tapi uangnya belum dicek ke bank. Bales `sync` besok biar Siggy cekin.',
       components: [undoRow(rec.id)], allowedMentions: { parse: [] },
     };
     // Without the picture is better than no message at all.
@@ -251,11 +251,30 @@ function reconcile(finance, nowMs = Date.now()) {
         rec.status = 'missing';
         rec.guesses = free.filter(near(rec)).slice(0, 3).map(creditOf);
         messages.push(missingMessage(rec));
-      } else if (age >= GIVE_UP_MS) rec.status = rec.status === 'missing' ? 'closed' : 'unchecked';
+      } else if (rec.status === 'open' && rec.auto && from && from <= wibDay(rec.at)) {
+        // Too early to call it missing, but he synced to find out, and no other sync follows by itself.
+        if (!rec.looked) messages.push(notYetMessage(rec));
+        rec.looked = nowMs;
+      } else if (age >= GIVE_UP_MS) {
+        if (rec.status === 'open' && rec.auto) messages.push(uncheckedMessage(rec));
+        rec.status = rec.status === 'missing' ? 'closed' : 'unchecked';
+      }
     }
     return { usedIds, messages };
   });
 }
+
+const notYetMessage = (rec) => ({
+  content: `⏳ **${rp(rec.amount)} dari @${rec.payerName} belum keliatan di mutasi.** Bisa jadi telat masuk. Bales \`sync\` lagi abis jam ${new Date(rec.at + GRACE_MS + 7 * 3600e3).toISOString().slice(11, 16).replace(':', '.')}, kalau tetep gak ada Siggy kasih tombol buat batalin lunasnya.`,
+  allowedMentions: { parse: [] },
+});
+
+/** Settled on a screenshot, and no sync read the days around it once the money had to be there. */
+const uncheckedMessage = (rec) => ({
+  content: `❔ **${rp(rec.amount)} dari @${rec.payerName} belum kebukti masuk**\n${itemLines(rec.items)}\n\n` +
+    `Tagihannya udah lunas dari bukti tanggal ${wibDay(rec.at)}, tapi ${rec.looked ? 'pas di-sync uangnya belum keliatan, dan ' : ''}sekarang mutasi hari itu udah gak kebaca. Cek sendiri di myBCA, kalau uangnya gak ada pencet tombol ini.`,
+  components: [undoRow(rec.id)], allowedMentions: { parse: [] },
+});
 
 function missingMessage(rec) {
   const guess = rec.guesses.map((g) => `• ${g.party || 'tanpa nama'} (${g.day})`).join('\n');

@@ -340,7 +340,8 @@ function txLine(t) {
 /**
  * One DM listing the rows a live sync just added (newest first, max 10).
  * Skips outgoing rows the myBCA email already DM'd (same amount, within a day)
- * and credits that already got a bill-match DM. Returns null when nothing is left.
+ * and credits that already got a DM (bill match, or the phone's notification).
+ * Returns null when nothing is left.
  */
 function liveDigest(added, { skip = new Set(), nowMs = Date.now(), webUrl = 'https://invoice.decka.my.id/invoice/keuangan' } = {}) {
   const emailed = (loadLedger().txs || []).filter((t) => t.notified);
@@ -348,7 +349,7 @@ function liveDigest(added, { skip = new Set(), nowMs = Date.now(), webUrl = 'htt
     && Math.abs((Number(t.at) || 0) - (r.at || dayStart(r.day))) <= DAY_MS * 1.5);
   const told = new Set(emailed.map((t) => t.id));
   const dup = new Set(liveView().filter((r) => r.dupEmail && told.has(r.dupEmail)).map((r) => r.id));
-  const rows = (added || []).filter((r) => !skip.has(r) && !dup.has(r.id) && !fromEmail(r))
+  const rows = (added || []).filter((r) => !skip.has(r) && !dup.has(r.id) && !fromEmail(r) && !r.announced)
     .sort((a, b) => (b.at || 0) - (a.at || 0) || (b.seenAt || 0) - (a.seenAt || 0));
   if (!rows.length) return null;
   const line = (r) => {
@@ -420,7 +421,8 @@ function recapText(kind) {
   const stOut = stRows.filter((r) => r.dir === 'out');
   const bills = siggyBills().filter((b) => b.at >= start && b.at < end);
   const liveRows = view.filter((r) => !r.inStatement && !r.refunded && r.at >= start && r.at < end);
-  if (!txs.length && !stRows.length && !bills.length && !liveRows.length) return `📒 Rekap ${label}: belum ada transaksi yang kecatet.`;
+  const phoneRows = notifRows(ledger).filter((r) => r.at >= start && r.at < end);
+  if (!txs.length && !stRows.length && !bills.length && !liveRows.length && !phoneRows.length) return `📒 Rekap ${label}: belum ada transaksi yang kecatet.`;
 
   const lines = [`📒 **Rekap ${label}**`, ''];
   if (stRows.length) {
@@ -438,6 +440,7 @@ function recapText(kind) {
       '',
     );
   }
+  const readTo = ledger.lastLiveSync?.okAt;
   if (liveRows.length) {
     const lIn = liveRows.filter((r) => r.dir === 'in');
     const lOut = liveRows.filter((r) => r.dir === 'out');
@@ -445,10 +448,17 @@ function recapText(kind) {
     const outSum = lOut.reduce((s, r) => s + r.amount, 0);
     const extra = lOut.filter((r) => !r.dupEmail);
     lines.push(
-      '**Menurut mutasi myBCA (live)** (yang belum ada e-statement-nya)',
+      `**Menurut mutasi myBCA**${readTo && readTo < end ? ` (kebaca sampai ${wib(readTo, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}, sesudahnya belum)` : ''}`,
       `- Masuk: **${rp(inSum)}** dari ${lIn.length} transaksi`,
       `- Keluar: **${rp(outSum)}** dari ${lOut.length} transaksi${extra.length ? ` (${extra.length} gak ada emailnya, ${rp(extra.reduce((s, r) => s + r.amount, 0))})` : ''}`,
       ...(lIn.length ? ['', '**Masuk paling gede dari**', ...sumBy(lIn, (r) => r.party).slice(0, 5).map(([k, v]) => `- ${k}: ${rp(v)}`)] : []),
+      '',
+    );
+  }
+  if (phoneRows.length) {
+    lines.push(
+      `**Masuk dari notif iPhone** (belum kebaca di mutasi) · **${rp(phoneRows.reduce((s, r) => s + r.amount, 0))}** dari ${phoneRows.length} transaksi`,
+      ...sumBy(phoneRows, (r) => r.party).slice(0, 5).map(([k, v]) => `- ${k}: ${rp(v)}`),
       '',
     );
   }
@@ -478,7 +488,7 @@ function recapText(kind) {
   if (est?.source === 'live') {
     lines.push(
       `**Saldo sekarang: ${rp(est.estimate)}**`,
-      `-# Saldo myBCA ${wib(est.liveAt, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} ${rp(est.liveBalance)}${est.out ? ` − keluar myBCA sesudahnya ${rp(est.out)}` : ''}.`,
+      `-# Saldo myBCA ${wib(est.liveAt, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} ${rp(est.liveBalance)}${est.notifIn ? ` + masuk dari notif iPhone ${rp(est.notifIn)}` : ''}${est.out ? ` − keluar myBCA sesudahnya ${rp(est.out)}` : ''}.`,
       '',
     );
   } else if (est) {
@@ -491,7 +501,7 @@ function recapText(kind) {
   lines.push(stRows.length
     ? '-# E-statement = angka resmi BCA. Data email cuma uang keluar lewat myBCA.'
     : liveRows.length ? '-# Mutasi live = daftar dari myBCA langsung, kepake sampai e-statement bulannya dikirim. Data email cuma uang keluar lewat myBCA.'
-    : '-# Belum ada e-statement buat periode ini, jadi cuma uang keluar lewat myBCA. Uang masuk & gesek debit baru keliatan setelah PDF e-statement dikirim ke sini.');
+    : `-# Mutasi periode ini belum kebaca, jadi cuma yang keliatan dari email myBCA${phoneRows.length ? ' sama notif iPhone' : ''}. Sisanya baru keliatan setelah \`sync\` atau PDF e-statement dikirim ke sini.`);
   return lines.join('\n').slice(0, 1990);
 }
 
@@ -781,19 +791,33 @@ function ingestLiveStatement(payload, { nowMs = Date.now() } = {}) {
     const prev = live.rows.filter(inWindow);
     const keep = live.rows.filter((r) => !inWindow(r));
     // Multiset match against the previous copy of this window: same direction,
-    // amount and text, within 3 days (pending rows move to their posting date).
+    // amount and text. Rows that did not move go first, then the closest day
+    // (pending rows move to their posting date), so that a new row can't take
+    // the place of an older one with the same text, whatever the list order.
     const pool = prev.map((r) => ({ r, used: false }));
+    const hits = new Map();
+    const match = (list, days) => {
+      for (const r of list) {
+        if (hits.has(r)) continue;
+        const gap = (x) => Math.abs(dayStart(x.r.day) - dayStart(r.day));
+        const hit = pool.filter((x) => !x.used && normDesc(x.r) === normDesc(r) && gap(x) <= days(x.r, r) * DAY_MS).sort((a, b) => gap(a) - gap(b))[0];
+        if (hit) { hit.used = true; hits.set(r, hit); }
+      }
+    };
+    const booked = rows.filter((r) => !r.pending);
+    match(booked, (a) => (a.pending ? -1 : 0));
+    match([...booked, ...rows.filter((r) => r.pending)], (a, b) => (a.pending || b.pending ? 7 : 3));
     const added = [];
     for (const r of rows) {
-      const hit = pool.find((x) => !x.used && normDesc(x.r) === normDesc(r)
-        && (x.r.pending || r.pending || Math.abs(dayStart(x.r.day) - dayStart(r.day)) <= 3 * DAY_MS));
-      if (hit) {
-        hit.used = true; r.seenAt = hit.r.seenAt;
+      const hit = hits.get(r);
+      if (hit) { r.seenAt = hit.r.seenAt;
+        if (hit.r.announced) r.announced = true;
         if (cat.isManual(hit.r)) { r.category = hit.r.category; r.categorySource = 'manual'; }
       }
       else { r.seenAt = nowMs; added.push(r); }
       r.at = dayStart(r.day);
     }
+    settleNotifs(ledger, added, { start, end, nowMs });
     for (const r of rows) cat.categorizeRow(ledger, r);
     live.rows = [...keep, ...rows].sort((a, b) => a.at - b.at).slice(-LIVE_MAX_ROWS);
     // myBCA's own balance API (sent by the agent) beats anything derived.
@@ -825,13 +849,22 @@ function recordLiveSyncStatus(status, message, nowMs = Date.now()) {
 }
 
 /** Why the last sync failed, in words for the owner; null when it worked. */
-function syncProblem(last) {
+function syncProblem(last, nowMs = Date.now()) {
   if (!last || last.status === 'ok') return null;
   if (last.status === 'login_required') return 'myBCA belum login.';
   const m = String(last.message || '');
-  const until = /on hold until (\d{2}):(\d{2})/.exec(m);
-  if (until) return `myBCA baru aja nolak login otomatis, coba lagi jam ${until[1]}.${until[2]} WIB.`;
-  if (/auto-login failed/.test(m)) return 'myBCA nolak login otomatis, coba lagi sejam lagi.';
+  const held = /on hold until (\d{2}):(\d{2})/.exec(m);
+  if (held || /auto-login failed/.test(m)) {
+    // The agent does not try again for an hour after a refusal; nothing retries by itself, so this text can get old.
+    // The agent cuts the seconds off its time, so name the next full minute.
+    let until = Math.ceil((last.at + 3600e3) / 60e3) * 60e3;
+    if (held) {
+      until = dayStart(dayKey(last.at)) + (Number(held[1]) * 60 + Number(held[2]) + 1) * 60e3;
+      if (until < last.at - DAY_MS / 2) until += DAY_MS;
+    }
+    const clock = new Date(until + 7 * 3600e3).toISOString().slice(11, 16).replace(':', '.');
+    return `myBCA nolak login otomatis, ${nowMs < until ? `coba lagi jam ${clock} WIB` : 'sekarang udah bisa dicoba lagi'}.`;
+  }
   return 'Mutasinya gak kebaca, coba lagi sebentar lagi.';
 }
 
@@ -867,6 +900,70 @@ function liveView(ledger = loadLedger()) {
   }
   return rows;
 }
+
+// ============ MONEY IN ANNOUNCED BY THE PHONE (lib/bca-notif.cjs) ============
+// ledger.notifs: { at, day, amount, ... } plus what the bank said about it later:
+//   bankAt - when the matching bank credit was first read
+//   gone   - when a sync covered that day without showing the credit
+// Both are stored, not re-derived: the next sync may only look at a later window.
+
+// A sync this soon after a notification may have read the statement before the credit was on it.
+const NOTIF_LAG_MS = 10 * 60e3;
+// A push this late may still be about a credit the bank already showed: soon after for an unknown
+// sender, half a day for a known one or for salary-sized money, which must never count twice.
+const NOTIF_LATE_MS = 30 * 60e3;
+const NOTIF_LATE_SURE_MS = 12 * 3600e3;
+
+/** Could this notification be about this bank row? The bank may book it up to 3 days later. */
+function announces(n, r) {
+  const later = dayStart(r.day) - dayStart(n.day);
+  return r.dir === 'in' && !r.announced && n.amount === r.amount && later >= -DAY_MS && later <= 3 * DAY_MS;
+}
+
+/** 1 = the names agree, -1 = two different names, 0 = one of them is unknown. */
+function sameSender(n, r) {
+  const words = (s) => String(s || '').toUpperCase().match(/\p{L}{3,}/gu) || [];
+  const a = n.named === false ? [] : words(n.party);
+  const b = words(partyFromTrailer(r.desc) || r.party);
+  if (!a.length || !b.length) return 0;
+  return a.some((w) => b.includes(w)) ? 1 : -1;
+}
+
+/** Store a notification; one that arrives after its bank row is tied to it at once. */
+function addNotif(ledger, n) {
+  const row = (ledger.live?.rows || []).filter((r) => announces(n, r) && n.at >= r.seenAt)
+    .map((r) => ({ r, s: sameSender(n, r) }))
+    .filter(({ r, s }) => s >= 0 && n.at - r.seenAt <= (s > 0 || n.amount >= 1e6 ? NOTIF_LATE_SURE_MS : NOTIF_LATE_MS))
+    .sort((a, b) => b.s - a.s || b.r.seenAt - a.r.seenAt)[0]?.r;
+  if (row) { row.announced = true; n.bankAt = row.seenAt; }
+  ledger.notifs = [...(ledger.notifs || []), n];
+}
+
+/** After a good sync of start..end: tie new credits to their notifications, retire the ones the bank never showed. */
+function settleNotifs(ledger, added, { start, end, nowMs }) {
+  const notifs = ledger.notifs || [];
+  // Matching names first. Different names last, not never: BCA's wording is not documented, so a name can be misread.
+  for (const sure of [1, 0, -1]) {
+    for (const r of added) {
+      const gap = (x) => Math.abs(dayStart(x.day) - dayStart(r.day));
+      const n = notifs.filter((x) => !x.bankAt && x.at <= nowMs && announces(x, r) && sameSender(x, r) === sure).sort((a, b) => gap(a) - gap(b) || b.at - a.at)[0];
+      if (n) { n.bankAt = nowMs; r.announced = true; }
+    }
+  }
+  for (const n of notifs) if (!n.bankAt && !n.gone && n.day >= start && n.day <= end && nowMs - n.at >= NOTIF_LAG_MS) n.gone = nowMs;
+}
+
+/**
+ * Money in that only the phone knows about, for lists and month totals: the
+ * bank's own row or e-statement replaces it.
+ * Not part of liveView on purpose: proofs and bill matching settle bills from
+ * real bank rows only, or one transfer could settle two bills.
+ */
+const notifRows = (ledger = loadLedger()) => (ledger.notifs || []).filter((n) => !n.bankAt && !n.gone && !ledger.statements?.[n.day.slice(0, 7)]);
+
+/** Announced money that a balance read at balanceAt cannot include yet, whatever was read or imported since. */
+const notifsSince = (ledger, balanceAt, now) => (ledger.notifs || []).filter((n) => n.at <= now && n.at > balanceAt - NOTIF_LAG_MS
+  && (n.bankAt ? n.bankAt > balanceAt : !n.gone));
 
 const REFUND_DAYS = 45;
 /** "KOR TRN MASTERCARD SHOPX 12/15" and "TRN MASTERCARD DBT SHOPX <card>/Y" -> "SHOPX". */
@@ -1030,16 +1127,18 @@ const CAT_RE = /^kat(?:egori)?\s+(.{1,40})$/i;
 const SYNC_RE = /^sync(?:\s+bca)?$/i;
 const SAVE_RE = /^nabung(?:\s+(.{1,40}))?$/i;
 const PAYDAY_RE = /^gajian(?:\s+(.{1,40}))?$/i;
+const NOTIF_RE = /^notif\s+iphone(\s+baru)?$/i;
 
 /** "sync" / "sync bca" in DM: queue a live sync and say how the agent is doing. */
 function syncCommandText(nowMs = Date.now()) {
   const q = require('./bca-sync.cjs');
   q.request('dm');
+  updateLedger((l) => { l.syncAsk = nowMs; }); // answered by bca-sync.cjs, or by bca-nudges.cjs when nothing comes back
   const st = q.status(nowMs);
   const last = loadLedger().lastLiveSync;
   const lastTxt = last ? `${wib(last.at, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} (${last.status === 'ok' ? `berhasil, ${last.added} baru` : 'gagal'})` : 'belum pernah';
   const agent = st.agentOnline ? 'agent nyambung' : st.lastPollMs ? `agent terakhir nongol ${wib(st.lastPollMs, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}, kayaknya lagi mati` : 'agent belum pernah nyambung';
-  return `🔄 Sync BCA diminta (${agent}). Sync terakhir: ${lastTxt}.${st.agentOnline ? ' Hasilnya gw kabarin di sini.' : ''}`;
+  return `🔄 Sync BCA diminta (${agent}). Sync terakhir: ${lastTxt}. Hasilnya gw kabarin di sini.${st.agentOnline ? '' : ' Kalau agent-nya gak nyambung dalam 3 menit, permintaan ini batal.'}`;
 }
 
 /**
@@ -1119,6 +1218,12 @@ async function handleOwnerDM(message) {
 
   if (SYNC_RE.test(text)) {
     await message.reply({ content: syncCommandText(), allowedMentions: { parse: [] } });
+    return true;
+  }
+
+  const phone = text.match(NOTIF_RE);
+  if (phone) {
+    for (const content of require('./bca-notif.cjs').setupMessages(!!phone[1])) await message.channel.send({ content, allowedMentions: { parse: [] }, flags: 4 }); // 4 = no link preview
     return true;
   }
 
@@ -1247,17 +1352,18 @@ function salaryPayer(ledger = loadLedger()) {
  * until the next e-statement, so this is a guide, not the bank's number.
  */
 function estimateBalance(now = Date.now(), ledger = loadLedger(), bills = siggyBills()) {
-  // myBCA's own balance from the live sync beats any estimate: only email
-  // debits after that moment are taken off (they can't be in it yet).
+  // myBCA's own balance from the live sync beats any estimate: only what moved
+  // after that moment is applied (email debits, credits the phone announced).
   const lb = ledger.live?.balance;
   if (lb && Number.isFinite(lb.amount) && lb.at <= now && now - lb.at < 7 * DAY_MS) {
     const after = ledger.txs.filter((t) => t.ok && t.at > lb.at && t.at <= now);
     const out = after.reduce((s, t) => s + t.amount, 0);
+    const notifIn = notifsSince(ledger, lb.at, now).reduce((s, n) => s + n.amount, 0);
     const keys0 = Object.keys(ledger.statements || {}).sort();
     const lastKey0 = keys0[keys0.length - 1] || null;
     return {
       source: 'live', liveBalance: lb.amount, liveAt: lb.at, asOf: lastKey0, closing: lastKey0 ? ledger.statements[lastKey0].summary?.closing ?? null : null,
-      incomes: [], siggyIn: 0, out, outCount: after.length, estimate: lb.amount - out,
+      incomes: [], siggyIn: 0, notifIn, out, outCount: after.length, estimate: lb.amount + notifIn - out,
     };
   }
   const keys = Object.keys(ledger.statements || {}).sort();
@@ -1317,7 +1423,7 @@ function webData() {
     txs: ledger.txs.map(({ id, at, type, payee, amount, ok, remarks, category, categorySource }) => ({ id, at, type, payee, amount, ok, remarks, category, categorySource: categorySource || (category ? 'manual' : null), friends: fr(id) })),
     standardCategories: cat.STANDARD,
     statements: Object.fromEntries(Object.entries(ledger.statements || {}).map(([k, s]) => [k, { summary: s.summary, rows: s.rows }])),
-    live: view.filter((r) => !r.refunded).map(({ id, at, dir, amount, desc, party, label, pending, inStatement, dupEmail, category, categorySource }) => ({ id, at, dir, amount, desc: desc || '', party, label: label || null, pending: !!pending, inStatement, dupEmail: dupEmail || null, category: category || null, categorySource: categorySource || null, friends: fr(id) })),
+    live: [...view, ...notifRows(ledger)].filter((r) => !r.refunded).map(({ id, at, dir, amount, desc, party, label, pending, inStatement, dupEmail, category, categorySource }) => ({ id, at, dir, amount, desc: desc || '', party, label: label || null, pending: !!pending, inStatement: !!inStatement, dupEmail: dupEmail || null, category: category || null, categorySource: categorySource || null, friends: fr(id) })),
     lastLiveSync: ledger.lastLiveSync ? { ...ledger.lastLiveSync, problem: syncProblem(ledger.lastLiveSync) } : null,
     budgets: ledger.budgets || {},
     liveSync: require('./bca-sync.cjs').status(),
@@ -1467,7 +1573,7 @@ async function sendDailyRecap(client) {
   await pollAndNotify(client).catch((e) => console.error('[BCA] poll before recap failed:', e.message));
   const { start, end } = wibRange('hari');
   const l = loadLedger();
-  if (!l.txs.some((t) => t.ok && t.at >= start && t.at < end) && !liveView(l).some((r) => r.at >= start && r.at < end)) return;
+  if (!l.txs.some((t) => t.ok && t.at >= start && t.at < end) && ![...liveView(l), ...notifRows(l)].some((r) => r.at >= start && r.at < end)) return;
   const owner = await client.users.fetch(env().ownerId);
   await owner.send({ content: recapText('hari'), allowedMentions: { parse: [] } });
 }
@@ -1481,7 +1587,7 @@ async function sendMonthlyRecap(client) {
 module.exports = {
   enabled, sync, pollAndNotify, handleOwnerDM, sendDailyRecap, sendMonthlyRecap,
   recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner, estimateBalance, incomeCommand,
-  ingestLiveStatement, recordLiveSyncStatus, syncProblem, liveView, liveDigest, setBudget, budgetWarnings, monthCategorySpend, spendRows, salaryPayer, friendsShares, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
+  ingestLiveStatement, recordLiveSyncStatus, syncProblem, liveView, notifRows, addNotif, liveDigest, setBudget, budgetWarnings, monthCategorySpend, spendRows, salaryPayer, friendsShares, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
   parseLiveStatement, liveDay, partyFrom, partyFromTrailer,
   backfillCategories, scheduleAiCategories, rememberPayer, canonicalName,
   // exported for tests

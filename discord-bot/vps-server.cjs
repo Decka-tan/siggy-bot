@@ -907,6 +907,14 @@ const bcaSyncHandler = bcaSync.createHandler({
   // Lets a single sure match be settled without a click (lib/bca-suggest.cjs autoSettle).
   guildOf: (guildId) => client.guilds.cache.get(guildId),
 });
+// Incoming money forwarded from the owner's iPhone (lib/bca-notif.cjs).
+const bcaNotifHandler = require('./lib/bca-notif.cjs').createHandler({
+  finance: bcaFinance,
+  notifyOwner: async (content) => {
+    const owner = await client.users.fetch(process.env.BCA_OWNER_ID);
+    await owner.send({ content, allowedMentions: { parse: [] }, flags: 4 }); // 4 = no link preview
+  },
+});
 const loginLinkSentAt = new Map(); // discordId -> ms, rate limit for /api/send-login-link
 
 const server = http.createServer((req, res) => {
@@ -1066,7 +1074,7 @@ const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://local');
     const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
     // myBCA agent long-poll / statement upload / Sync button (lib/bca-sync.cjs).
-    if (bcaSyncHandler(req, res, u)) return;
+    if (bcaSyncHandler(req, res, u) || bcaNotifHandler(req, res, u)) return;
     if (u.pathname === '/api/finance/data' && req.method === 'GET') {
       if (!bcaFinance.isOwner(u.searchParams.get('viewer'))) return reply(403, { error: 'forbidden' });
       try { return reply(200, bcaFinance.webData()); }

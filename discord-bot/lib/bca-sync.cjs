@@ -22,6 +22,7 @@
 
 const DEBOUNCE_MS = 5_000;
 const COOLDOWN_MS = 60_000;
+const PENDING_MAX_MS = 3 * 60_000; // nobody picked it up: a forgotten click must not log in hours later
 const MAX_WAIT_S = 30;
 const AGENT_ONLINE_MS = 90_000; // a poll at least this recently = agent is up
 const LOGIN_DM_EVERY_MS = 60 * 60 * 1000;
@@ -30,26 +31,28 @@ const REASONS = new Set(['email', 'bayar', 'proof', 'dm', 'web', 'manual']);
 const OWNER_REASONS = new Set(['dm', 'web']);
 const autoSync = () => process.env.BCA_SYNC_AUTO === '1';
 
-function createSyncQueue({ debounceMs = DEBOUNCE_MS, cooldownMs = COOLDOWN_MS, now = Date.now } = {}) {
-  let pending = null; // { reasons: Set, firstAt }
+function createSyncQueue({ debounceMs = DEBOUNCE_MS, cooldownMs = COOLDOWN_MS, maxAgeMs = PENDING_MAX_MS, now = Date.now } = {}) {
+  let pending = null; // { reasons: Set, firstAt, lastAt }
   let lastDeliveredAt = 0;
   let lastPollMs = 0;
-  let delivered = []; // reasons of the sync the agent is working on
+  let delivered = null; // when the agent got the sync it is working on
   let timer = null;
   const waiters = new Set();
 
+  const dropStale = () => { if (pending && now() - pending.lastAt > maxAgeMs) pending = null; };
   const readyAt = () => (pending ? Math.max(pending.firstAt + debounceMs, lastDeliveredAt + cooldownMs) : Infinity);
 
   function deliver() {
     const out = { triggered: true, reasons: [...pending.reasons].sort(), requestedAt: pending.firstAt };
     pending = null;
     lastDeliveredAt = now();
-    delivered = out.reasons;
+    delivered = lastDeliveredAt;
     return out;
   }
 
   function flush() {
     if (timer) { clearTimeout(timer); timer = null; }
+    dropStale();
     if (!pending) return;
     if (now() >= readyAt() && waiters.size) {
       const out = deliver();
@@ -62,8 +65,10 @@ function createSyncQueue({ debounceMs = DEBOUNCE_MS, cooldownMs = COOLDOWN_MS, n
   /** Ask for a sync. Unknown reasons are recorded as "manual". */
   function request(reason = 'manual') {
     const r = REASONS.has(reason) ? reason : 'manual';
+    dropStale();
     if (!pending) pending = { reasons: new Set(), firstAt: now() };
     pending.reasons.add(r);
+    pending.lastAt = now();
     const reasons = [...pending.reasons].sort();
     flush(); // may hand it to a waiting poll right away
     return pending
@@ -98,14 +103,15 @@ function createSyncQueue({ debounceMs = DEBOUNCE_MS, cooldownMs = COOLDOWN_MS, n
     return { promise, cancel: () => w.finish({ triggered: false, cancelled: true }) };
   }
 
-  /** Why the sync that just reported back was asked for; [] when Siggy didn't ask. */
+  /** When the sync that just reported back was handed out; null when this queue didn't (the bot restarted since). */
   function takeDelivered() {
     const out = delivered;
-    delivered = [];
+    delivered = null;
     return out;
   }
 
   function status(nowMs = now()) {
+    dropStale();
     return {
       pending: !!pending,
       pendingReasons: pending ? [...pending.reasons].sort() : [],
@@ -118,7 +124,7 @@ function createSyncQueue({ debounceMs = DEBOUNCE_MS, cooldownMs = COOLDOWN_MS, n
   function reset() {
     for (const w of [...waiters]) w.finish({ triggered: false, cancelled: true });
     if (timer) clearTimeout(timer);
-    timer = null; pending = null; lastDeliveredAt = 0; lastPollMs = 0; delivered = [];
+    timer = null; pending = null; lastDeliveredAt = 0; lastPollMs = 0; delivered = null;
   }
 
   return { request, wait, status, takeDelivered, reset, _waiters: waiters };
@@ -186,8 +192,9 @@ function createHandler(deps) {
     if (url.pathname === '/api/finance/sync-trigger' && req.method === 'POST') {
       readJson(req, 4 * 1024).then((body) => {
         if (!finance.isOwner(body.viewer)) return reply(403, { error: 'forbidden' });
+        const requestedAt = now();
         const r = q.request('web');
-        return reply(202, { ok: true, ...r, agentOnline: q.status().agentOnline });
+        return reply(202, { ok: true, requestedAt, ...r, agentOnline: q.status().agentOnline });
       }).catch((e) => reply(e.code || 400, { error: 'bad request' }));
       return true;
     }
@@ -231,20 +238,24 @@ function createHandler(deps) {
         const status = body && body.status;
         if (!finance.isValidSyncStatus(status)) return reply(400, { error: 'bad status' });
         // The web page shows the outcome itself; a DM "sync" needs an answer.
-        const askedByDm = q.takeDelivered().includes('dm');
+        // Any run that started after he asked answers him. If the DM fails, bca-nudges.cjs still tells him.
+        const ranAt = q.takeDelivered();
+        const { syncAsk } = finance.loadLedger();
+        const askedByDm = !!syncAsk && (ranAt === null || ranAt >= syncAsk);
+        const answered = () => { if (askedByDm) finance._updateLedger((l) => { if (l.syncAsk === syncAsk) l.syncAsk = null; }); };
         const answer = async (text) => {
-          if (askedByDm) await deps.notifyOwner(text).catch((e) => console.error('[BCA sync] result DM failed:', e.message));
+          if (askedByDm) await deps.notifyOwner(text).then(answered, (e) => console.error('[BCA sync] result DM failed:', e.message));
         };
 
         if (status !== 'ok') {
           const last = finance.recordLiveSyncStatus(status, body.message, now());
-          if (status === 'error') await answer(`❌ Sync BCA gagal. ${finance.syncProblem(last)}`);
+          if (status === 'error') await answer(`❌ Sync BCA gagal. ${finance.syncProblem(last, now())}`);
           let notified = false;
-          if (status === 'login_required' && now() - lastLoginDmAt >= LOGIN_DM_EVERY_MS) {
+          if (status === 'login_required' && (askedByDm || now() - lastLoginDmAt >= LOGIN_DM_EVERY_MS)) {
             lastLoginDmAt = now();
             notified = true;
             await deps.notifyOwner('🔐 myBCA di PC agent belum login, jadi Siggy gak bisa baca mutasi. Login manual di tab myBCA Chrome, terus DM `sync`.')
-              .catch((e) => { console.error('[BCA sync] login DM failed:', e.message); notified = false; });
+              .then(answered).catch((e) => { console.error('[BCA sync] login DM failed:', e.message); notified = false; });
           }
           return reply(200, { ok: true, status, notified });
         }
@@ -252,7 +263,7 @@ function createHandler(deps) {
         const result = finance.ingestLiveStatement(body, { nowMs: now() });
         if (result.error) {
           const last = finance.recordLiveSyncStatus('error', `unreadable statement: ${result.error}`, now());
-          await answer(`❌ Sync BCA gagal. ${finance.syncProblem(last)}`);
+          await answer(`❌ Sync BCA gagal. ${finance.syncProblem(last, now())}`);
           return reply(422, { error: result.error });
         }
         // Money that a proof already settled a bill for is spent: without this the
@@ -296,7 +307,7 @@ function createHandler(deps) {
 }
 
 module.exports = {
-  createSyncQueue, createHandler, requestForCreator,
+  createSyncQueue, createHandler, requestForCreator, readJson,
   request, autoSync,
   status: (nowMs) => queue.status(nowMs),
   queue,

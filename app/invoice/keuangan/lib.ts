@@ -10,7 +10,7 @@ export type Statement = { summary: { opening?: number; inSum: number; inCount: n
 export type Bill = { id: string; at: number; title: string; people: { name: string; amount: number; paid: boolean }[] };
 // Floor estimate of the balance now (see estimateBalance in the bot).
 // source 'live' = myBCA's own balance from the agent sync, minus email debits after it.
-export type Estimate = { source?: 'estimate' | 'live'; liveBalance?: number; liveAt?: number; asOf: string | null; closing: number | null; incomes: { payer: string; amount: number; months: string[]; total: number; auto: boolean }[]; siggyIn: number; out: number; outCount: number; estimate: number };
+export type Estimate = { source?: 'estimate' | 'live'; liveBalance?: number; liveAt?: number; asOf: string | null; closing: number | null; incomes: { payer: string; amount: number; months: string[]; total: number; auto: boolean }[]; siggyIn: number; notifIn?: number; out: number; outCount: number; estimate: number };
 // Rows from the myBCA agent. inStatement = an e-statement covers that month (it wins);
 // dupEmail = the email row this debit also appears as.
 export type LiveRow = { id: string; at: number; dir: 'in' | 'out'; amount: number; desc: string; party: string; label?: string | null; pending: boolean; inStatement: boolean; dupEmail: string | null; category?: string | null; categorySource?: string | null; friends?: Friends };
