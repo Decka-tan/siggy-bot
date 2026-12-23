@@ -9,6 +9,7 @@ const fin = require('../lib/bca-finance.cjs');
 const nud = require('../lib/bca-nudges.cjs');
 const notif = require('../lib/bca-notif.cjs');
 const proofs = require('../lib/proof-settle.cjs');
+const { cardText } = require('../lib/money-card.cjs');
 const OWNER = process.env.BCA_OWNER_ID;
 
 // Every name and amount is invented. The wording is what third parties quote; BCA publishes none.
@@ -22,7 +23,7 @@ function issue() { return notif.setupMessages(true)[2].replace('Bearer ', ''); }
 async function open(clock = { t: wibAt('2026-12-24', 10) }) {
   const dms = [];
   const finance = { ...fin, suggestBillMatches: (c, _b, o) => fin.suggestBillMatches(c, BILLS, o) };
-  const handle = notif.createHandler({ finance, notifyOwner: async (m) => { dms.push(m); }, now: () => clock.t });
+  const handle = notif.createHandler({ finance, notifyOwner: async (m) => { dms.push(typeof m === 'string' ? m : cardText(m)); }, now: () => clock.t });
   const server = http.createServer((q, s) => { if (!handle(q, s, new URL(q.url, 'http://x'))) { s.writeHead(404); s.end(); } });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const send = async (body, token) => {
@@ -42,6 +43,29 @@ test('reading a notification: amount, sender, and what is none of our business',
   assert.equal(read('Pemasukan sebesar IDR 0.00').kind, 'unclear');
   assert.equal(read('Pemasukan sebesar IDR 999,999,999,999,999.00').kind, 'unclear');
   assert.equal(read('  ').kind, 'empty');
+  // The app in English. Only the "spent" wording has been seen for real.
+  assert.equal(read('Financial Diary\nYou spent IDR 5,000.00 at Account Transfer.').kind, 'other');
+  assert.equal(read('Financial Diary\nYou spent IDR 5,000.00 at INCOME TAX.').kind, 'other');
+  assert.equal(read('Financial Diary\nYou spent IDR 5,000.00 at UANG MASUK CAFE.').kind, 'other');
+  assert.deepEqual(read('Financial Diary\nYou received IDR 100,000.00 from BUDI SANTOSO at Account Transfer.'), { kind: 'in', amount: 100000, party: 'BUDI SANTOSO' });
+  assert.deepEqual(read('Financial Diary\nYou received IDR 25,500.00 at Account Transfer.'), { kind: 'in', amount: 25500, party: null });
+  assert.deepEqual(read('Pemasukan sebesar IDR 100,000.00 dari SITI AT TAHIRAH pada 24 Des'), { kind: 'in', amount: 100000, party: 'SITI AT TAHIRAH' });
+  assert.equal(read('Financial Diary\nYou earned IDR 100,000.00.').kind, 'unclear'); // unknown wording: the owner gets to see it
+  assert.equal(read('You received a code 123456').kind, 'other');
+  // Not credits, however much they look like one.
+  for (const t of ['Your payment of IDR 150,000.00 to TOKO CONTOH has been received.', 'You have received a bill of IDR 350,000.00 from PLN. Pay now.',
+    'Invest in fixed income funds from IDR 100,000.00 only on myBCA!', 'You received IDR 2 million from BUDI', 'Pemasukan Rp 1,5 juta dari BUDI',
+    'You earned IDR 100,000.00 from BUDI on 24 Dec 2026.', 'Pemasukan sebesar USD 100.00 pada 24 Des 2026', 'Dana masuk 100.000 dari BUDI ke rekening 1234567890']) {
+    assert.deepEqual(read(t), { kind: 'unclear', money: true }, t);
+  }
+  for (const t of ['You have received OTP 4821 for a transaction of IDR 500,000.00', 'Kode OTP kamu 123456 untuk transaksi Rp100.000', 'Income & Expense\nYou spent IDR 5,000.00 at TOKO.']) {
+    assert.equal(read(t).kind, 'other', t);
+  }
+  // The word next to the amount decides, and the amount comes after it.
+  assert.deepEqual(read('Catatan Pengeluaran & Pemasukan\nPemasukan sebesar IDR 100,000.00 dari BUDI'), { kind: 'in', amount: 100000, party: 'BUDI' });
+  assert.deepEqual(read('Saldo kamu IDR 1,500,000.00 setelah pemasukan IDR 50,000.00 dari BUDI'), { kind: 'in', amount: 50000, party: 'BUDI' });
+  assert.deepEqual(read('Transfer masuk Rp. 100.000 dari BUDI SANTOSO'), { kind: 'in', amount: 100000, party: 'BUDI SANTOSO' });
+  assert.deepEqual(read('You received IDR 100,000.00 at Account Transfer. See details from Financial Diary menu.'), { kind: 'in', amount: 100000, party: null });
 });
 
 test('the door: shut until a code is issued, one code at a time, hash only in the ledger', async () => {
@@ -71,8 +95,8 @@ test('a credit is told once, counted in the balance, and hints at the bill witho
     assert.equal((await s.send({ title: 'Catatan Finansial', text: TEXT }, code)).notified, true);
     assert.equal((await s.send({ title: 'Catatan Finansial', text: TEXT }, code)).repeat, true);
     assert.equal(s.dms.length, 1);
-    assert.match(s.dms[0], /\+Rp100\.000 masuk\*\* dari BUDI SANTOSO/);
-    assert.match(s.dms[0], /bayaran tagihan Budi/);
+    assert.match(s.dms[0], /\+Rp100\.000\nDari \*\*BUDI SANTOSO\*\*/);
+    assert.match(s.dms[0], /bayaran tagihan \*\*Budi\*\*/);
     assert.match(s.dms[0], /Rp600\.000/);
     assert.equal(proofs.freeCredits(fin, fin.loadLedger()).length, 0);
     assert.equal(BILLS[0].people[0].paid, false);
@@ -98,7 +122,7 @@ test('hostile and odd input: nothing leaks into the DM, nothing crashes', async 
       s.clock.t += 60e3;
       await s.send({ text: `Pemasukan sebesar IDR 1.00. Berita: ${note}` }, code);
       const dm = s.dms.pop();
-      assert.match(dm, /\+Rp1 masuk/);
+      assert.match(dm, /### \+Rp1\n/);
       assert.doesNotMatch(dm, /evil|https?:|@|\]\(|1234/);
     }
   } finally { await s.close(); }
@@ -228,7 +252,7 @@ test('digest: names the friend nobody announced', () => {
   const at = wibAt('2026-12-24', 10);
   put(ntf(at, 50000, { party: 'EKO PRASETYO' }));
   const { added } = statement('2026-12-01', '2026-12-24', [row('2026-12-24', 50000, 'CITRA LESTARI'), row('2026-12-24', 50000, 'EKO PRASETYO')], at + HOUR);
-  assert.match(fin.liveDigest(added), /1 transaksi baru[^]*CITRA/);
+  assert.match(cardText(fin.liveDigest(added)), /1 transaksi baru[^]*CITRA/);
 });
 
 test('a new row is not mistaken for an older one with the same text, newest first or not', () => {
@@ -263,7 +287,7 @@ test('one notification hides one new row, in either list order', () => {
   put(ntf(at, 25000));
   assert.equal(fin.liveDigest(statement('2026-12-01', '2026-12-24', [row('2026-12-24', 25000)], at + HOUR).added), null);
   const later = statement('2026-12-01', '2026-12-24', [row('2026-12-24', 25000, 'CITRA'), row('2026-12-24', 25000)], at + 6 * HOUR);
-  assert.match(fin.liveDigest(later.added), /1 transaksi baru[^]*CITRA/);
+  assert.match(cardText(fin.liveDigest(later.added)), /1 transaksi baru[^]*CITRA/);
   put(ntf(at + 7 * HOUR, 25000, { party: 'DEWI' }));
   statement('2026-12-01', '2026-12-24', [row('2026-12-24', 25000, 'DEWI'), row('2026-12-24', 25000, 'CITRA'), row('2026-12-24', 25000)], at + 7 * HOUR + 5 * 60e3);
   assert.equal(balance(at + 8 * HOUR), 900000);
@@ -344,4 +368,20 @@ test('"notif iphone" by DM: owner only, link and code as separate messages', asy
   assert.equal(sent[1], 'https://invoice.decka.my.id/api/finance/notif');
   assert.match(sent[2], /^Bearer [A-Za-z0-9_-]{43}$/);
   assert.ok(sent.every((m) => m.length < 2000));
+});
+
+test('a money text nobody can read always reaches the owner, a promo only now and then', async () => {
+  const s = await open();
+  try {
+    const code = issue();
+    const send = async (text) => { s.clock.t += 60e3; return (await s.send({ text }, code)).ignored; };
+    assert.equal(await send('Diskon 50% akhir tahun!'), 'unclear');
+    assert.equal(await send('Promo baru buat lu!'), 'unclear');
+    assert.equal(s.dms.length, 1);
+    await send('You earned IDR 100,000.00 at Account Transfer.');
+    await send('You earned IDR 250,000.00 at Account Transfer.');
+    assert.equal(s.dms.length, 3);
+    assert.match(s.dms[2], /You earned IDR 250,000\.00/);
+    assert.equal((fin.loadLedger().notifs || []).length, 0);
+  } finally { await s.close(); }
 });

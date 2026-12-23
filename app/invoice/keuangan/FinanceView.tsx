@@ -641,8 +641,18 @@ function HeroCard({ data }: { data: FinanceData }) {
         </p>
         <div className="mt-4 flex items-end justify-between gap-3">
           <div className="min-w-0 text-xs font-medium leading-snug text-[#141000]/85">
-            <p className={failed ? 'font-semibold text-[#8A1C00]' : ''}>Sync {lastTxt}</p>
-            {failed && last.problem && <p>{last.problem}</p>}
+            {failed && live && est?.liveAt ? (
+              // The balance keeps counting without a sync, so a refused one is no alarm.
+              <>
+                <p className="font-semibold">Dihitung dari saldo bank {dayLabel(est.liveAt)} {timeLabel(est.liveAt)} dan transaksi sesudahnya</p>
+                <p>Sync {timeLabel(last.at)} gagal. {last.problem}</p>
+              </>
+            ) : (
+              <>
+                <p className={failed ? 'font-semibold text-[#8A1C00]' : ''}>Sync {lastTxt}</p>
+                {failed && last.problem && <p>{last.problem}</p>}
+              </>
+            )}
             <p>
               {state === 'sent' ? (agent?.agentOnline === false && agent.pending ? 'Agent lagi gak nyambung, ditungguin 3 menit' : 'Diminta, halaman ke-refresh sendiri')
                 : state === 'lost' ? <span className="font-semibold text-[#8A1C00]">Gak ada kabar dari agent, coba lagi nanti</span>

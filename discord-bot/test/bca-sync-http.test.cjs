@@ -5,6 +5,7 @@ const { setupLedgerEnv, resetLedger, wibAt } = require('./helpers.cjs');
 
 setupLedgerEnv();
 const fin = require('../lib/bca-finance.cjs');
+const { cardText } = require('../lib/money-card.cjs');
 const { createSyncQueue, createHandler } = require('../lib/bca-sync.cjs');
 
 const OWNER = process.env.BCA_OWNER_ID;
@@ -17,7 +18,7 @@ function start(opts = {}) {
   let clock = opts.clock || null;
   const finance = { ...fin, suggestBillMatches: (c, _b, o) => fin.suggestBillMatches(c, BILLS, o) };
   const digests = [];
-  const handle = createHandler({ finance, queue, notifyOwner: async (t) => { dms.push(t); }, ...(opts.digest ? { notifyNewRows: async (t) => { digests.push(t); } } : {}), now: () => (clock ? clock.t : Date.now()) });
+  const handle = createHandler({ finance, queue, notifyOwner: async (t) => { dms.push(t); }, ...(opts.digest ? { notifyNewRows: async (t) => { digests.push(cardText(t)); } } : {}), now: () => (clock ? clock.t : Date.now()) });
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://local');
     if (!handle(req, res, u)) { res.writeHead(404); res.end(); }
@@ -135,7 +136,7 @@ test('sync-statement: digest DM lists new rows once, skips credits that got a bi
     assert.match(text, /\+Rp250\.000.*BOB CONTOH/);
     assert.match(text, /-Rp32\.500.*KEDAI CONTOH/);
     assert.doesNotMatch(text, /ALICE/);
-    assert.match(text, /masuk Rp250\.000 · keluar Rp32\.500/);
+    assert.match(text, /Masuk \*\*Rp250\.000\*\*\nKeluar \*\*Rp32\.500\*\*/);
     await post(s.base, '/api/finance/sync-statement', body);
     assert.equal(s.digests.length, 1); // nothing new, no second digest
   } finally { await s.close(); }
@@ -143,7 +144,7 @@ test('sync-statement: digest DM lists new rows once, skips credits that got a bi
 
 test('liveDigest: caps the list at 10 lines', () => {
   const rows = Array.from({ length: 13 }, (_, i) => ({ dir: 'out', amount: 1000 + i, day: today(), party: `TOKO ${i}` }));
-  const text = fin.liveDigest(rows);
+  const text = cardText(fin.liveDigest(rows));
   assert.match(text, /13 transaksi baru/);
   assert.equal((text.match(/TOKO/g) || []).length, 10);
   assert.match(text, /dan 3 lagi/);

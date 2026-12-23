@@ -900,9 +900,9 @@ const bcaSyncHandler = bcaSync.createHandler({
     await owner.send(typeof msg === 'string' ? { content: msg, allowedMentions: { parse: [] } } : msg);
   },
   // "N transaksi baru" digest after each sync that adds rows. BCA_LIVE_DIGEST=0 turns it off.
-  notifyNewRows: process.env.BCA_LIVE_DIGEST === '0' ? null : async (text) => {
+  notifyNewRows: process.env.BCA_LIVE_DIGEST === '0' ? null : async (card) => {
     const owner = await client.users.fetch(process.env.BCA_OWNER_ID);
-    await owner.send({ content: text, allowedMentions: { parse: [] } });
+    await owner.send(card);
   },
   // Lets a single sure match be settled without a click (lib/bca-suggest.cjs autoSettle).
   guildOf: (guildId) => client.guilds.cache.get(guildId),
@@ -910,9 +910,10 @@ const bcaSyncHandler = bcaSync.createHandler({
 // Incoming money forwarded from the owner's iPhone (lib/bca-notif.cjs).
 const bcaNotifHandler = require('./lib/bca-notif.cjs').createHandler({
   finance: bcaFinance,
-  notifyOwner: async (content) => {
+  // Plain text, or a ready money card.
+  notifyOwner: async (msg) => {
     const owner = await client.users.fetch(process.env.BCA_OWNER_ID);
-    await owner.send({ content, allowedMentions: { parse: [] }, flags: 4 }); // 4 = no link preview
+    await owner.send(typeof msg === 'string' ? { content: msg, allowedMentions: { parse: [] }, flags: 4 } : msg); // 4 = no link preview
   },
 });
 const loginLinkSentAt = new Map(); // discordId -> ms, rate limit for /api/send-login-link

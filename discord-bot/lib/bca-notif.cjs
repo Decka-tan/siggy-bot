@@ -16,6 +16,7 @@
 
 const crypto = require('crypto');
 const { readJson } = require('./bca-sync.cjs');
+const { card, table, md } = require('./money-card.cjs');
 
 const PATHNAME = '/api/finance/notif';
 const PUBLIC_URL = 'https://invoice.decka.my.id' + PATHNAME;
@@ -44,24 +45,44 @@ const plain = (s, max = 200) => String(s || '')
 
 // ============ READING THE TEXT ============
 
-const MONEY_IN = /\b(?:pemasukan|uang masuk|dana masuk|transfer masuk)\b/i;
-const MONEY_OUT = /\bpengeluaran\b/i;
-const AMOUNT = /(?:\bIDR|\bRp)\.?\s*(\d[\d.,]*)/i;
-const PARTY = /\bdari\s+(.+)/i;
-const PARTY_END = /\s+(?:sebesar|senilai|pada|ke|di|telah|sudah|berhasil|tanggal|tgl|melalui|via|untuk)\b|[\n;:(]|(?<!\b(?:PT|CV|Tn|Ny))\.(?:\s|$)|,\s/i;
+// The app's own language decides the wording. Seen for real, in English: "Financial
+// Diary You spent IDR 5,000.00 at Account Transfer." What English says for money in
+// is a guess, so only one full phrase counts: a promo or a bill must never become a
+// credit. Anything else about money is shown to the owner as it is.
+const DIRECTION = /\b(?:(pemasukan|uang masuk|dana masuk|transfer masuk|you(?: have|'ve)? received(?=\s+(?:IDR|Rp)))|pengeluaran|spent)\b/gi;
+const AMOUNT = /(?:\bIDR|\bRp)\.?\s*(\d[\d.,]*)(\s*(?:juta|jt|ribu|rb|miliar|million|thousand|billion|[km])\b)?/i;
+const SECRET = /\b(?:otp|pin|token|kode|code|sandi|password|verif\w*)\b/i;
+const DIGITS = /\d(?:[ -]?\d){3,}/;
+const SENTENCE_END = /(?<!\b(?:PT|CV|Tn|Ny|Rp|IDR))\.(?:\s|$)/i;
+const PARTY = /\b(?:dari|from)\s+(.+)/i;
+const PARTY_END = /\s+(?:sebesar|senilai|pada|ke|di|telah|sudah|berhasil|tanggal|tgl|melalui|via|untuk)\b|\s+(?:of\s+)?(?:IDR|Rp)[\s.]*\d|[\n;:(]|,\s/i;
+const PARTY_END_EN = /\s+(?:on|at|to|into|in|has|is|was|for)\b/; // lower case only: names come in capitals
 
 /**
  * 'in' = { kind, amount, party|null }; 'empty'; 'other' = not money in, ignore;
- * 'unclear' = about money in, or harmless, but no amount to read.
+ * 'unclear' = no credit to read, but nothing private either; money = it may be one.
  */
 function parseNotif(raw, parseAmount) {
   const text = String(raw || '').slice(0, MAX_TEXT).trim();
   if (!text) return { kind: 'empty' };
-  if (!MONEY_IN.test(text)) return { kind: MONEY_OUT.test(text) || /\d(?:[ -]?\d){3,}/.test(text) ? 'other' : 'unclear' };
-  const amount = parseAmount(AMOUNT.exec(text)?.[1]);
-  if (!(amount > 0) || amount > MAX_AMOUNT) return { kind: 'unclear' };
-  const party = plain((PARTY.exec(text)?.[1] || '').split(PARTY_END)[0], 60);
-  return { kind: 'in', amount, party: /\p{L}{2}/u.test(party) ? party : null };
+  // The word right before an amount says which way it went: a title or a shop's name can hold the other one.
+  const words = [...text.matchAll(DIRECTION)];
+  for (const [i, w] of words.entries()) {
+    const part = text.slice(w.index + w[0].length, words[i + 1]?.index);
+    const money = AMOUNT.exec(part);
+    if (!money) continue;
+    if (!w[1]) return { kind: 'other' };
+    const amount = money[2] ? 0 : parseAmount(money[1]);
+    if (!(amount > 0) || amount > MAX_AMOUNT) return { kind: 'unclear', money: true };
+    const party = plain((PARTY.exec(part.split(SENTENCE_END)[0])?.[1] || '').split(PARTY_END)[0].split(PARTY_END_EN)[0], 60);
+    return { kind: 'in', amount, party: /\p{L}{2}/u.test(party) ? party : null };
+  }
+  const maybeIn = words.some((w) => w[1]);
+  if (words.length && !maybeIn) return { kind: 'other' };
+  const money = maybeIn || AMOUNT.test(text);
+  // A year or an account number is fine in a text about money; next to a word like OTP it is a code.
+  if (DIGITS.test(text) && (SECRET.test(text) || !money)) return { kind: 'other' };
+  return { kind: 'unclear', money };
 }
 
 /** Every string in the body: the Shortcut may send the text under any key, or title and body apart. */
@@ -84,6 +105,7 @@ function tokenMatches(finance, supplied) {
 function createHandler({ finance, notifyOwner, now = Date.now }) {
   let accepted = [];
   let unclearAt = 0;
+  let unclearMoney = { text: '', at: 0 };
 
   return function handle(req, res, url) {
     if (url.pathname !== PATHNAME || req.method !== 'POST') return false;
@@ -124,14 +146,15 @@ function createHandler({ finance, notifyOwner, now = Date.now }) {
           return !repeat;
         });
         if (!isNew) return reply(200, { ok: true, repeat: true });
-        return reply(200, { ok: true, notified: await dm(incomingText(finance, row, at)) });
+        return reply(200, { ok: true, notified: await dm(incomingCard(finance, row, at)) });
       }
 
       finance._updateLedger((l) => { l.notifDoor = { ...l.notifDoor, lastAt: at }; });
       if (got.kind === 'empty') {
         await dm('📲 Kiriman dari iPhone nyampe, isinya kosong. Kalau barusan lu pencet ▶, berarti **udah nyambung**, tinggal nunggu uang masuk. Kalau itu dari notif beneran, isi notifnya gak ikut kekirim.');
-      } else if (got.kind === 'unclear' && at - unclearAt >= UNCLEAR_EVERY_MS) {
-        unclearAt = at;
+      // A text about money is always passed on (once, if the Shortcut fires twice); a promo now and then.
+      } else if (got.kind === 'unclear' && (got.money ? text !== unclearMoney.text || at - unclearMoney.at >= REPEAT_MS : at - unclearAt >= UNCLEAR_EVERY_MS)) {
+        if (got.money) unclearMoney = { text, at }; else unclearAt = at;
         await dm(`📲 Notif dari iPhone nyampe, tapi gak ada nominal uang masuknya. Yang kebaca: ${plain(text)}`);
       }
       return reply(200, { ok: true, ignored: got.kind });
@@ -145,15 +168,15 @@ function createHandler({ finance, notifyOwner, now = Date.now }) {
 }
 
 /** The DM for one credit. */
-function incomingText(finance, row, nowMs) {
-  const lines = [`🟢 **+${rp(row.amount)} masuk**${row.named ? ` dari ${row.party}` : ''}`];
-  if (!row.named) lines.push(`-# Isi notifnya: ${row.desc}`);
+function incomingCard(finance, row, nowMs) {
   // Only a hint. The statement has to show the money before a bill is settled.
   const sure = finance.suggestBillMatches([row], undefined, { nowMs })[0]?.matches.find((m) => m.sure);
-  if (sure) lines.push(`Kayaknya bayaran tagihan ${plain(sure.name, 40)}. Bales \`sync\` biar gw cocokin ke mutasi.`);
   const est = finance.estimateBalance(nowMs);
-  if (est?.source === 'live') lines.push(`-# Saldo kira-kira ${rp(est.estimate)}`);
-  return lines.join('\n');
+  return card('in', [
+    `### +${rp(row.amount)}\n${row.named ? `Dari **${md(row.party)}**` : `-# Isi notifnya: ${row.desc}`}`,
+    table([['Jam', wib(row.at)], ['Saldo kira-kira', est?.source === 'live' && rp(est.estimate)]]),
+    sure && `Kayaknya bayaran tagihan **${md(plain(sure.name, 40))}**. Bales \`sync\` biar gw cocokin ke mutasi.`,
+  ]);
 }
 
 // ============ DM COMMAND ============
@@ -192,4 +215,4 @@ function setupMessages(renew, { finance = require('./bca-finance.cjs'), now = Da
   ];
 }
 
-module.exports = { createHandler, parseNotif, setupMessages, plain, PATHNAME, _forgetDoor: () => { doorHash = undefined; } };
+module.exports = { createHandler, incomingCard, parseNotif, setupMessages, plain, PATHNAME, _forgetDoor: () => { doorHash = undefined; } };

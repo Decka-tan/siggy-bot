@@ -329,21 +329,29 @@ const payeeKey = (p) => String(p || '').trim().toUpperCase();
 const rp = (n) => 'Rp' + Math.round(Number(n || 0)).toLocaleString('id-ID');
 const wib = (ms, opts) => new Date(ms).toLocaleString('id-ID', { timeZone: TZ, ...opts });
 
-function txLine(t) {
-  const time = wib(t.at, { hour: '2-digit', minute: '2-digit' });
-  const cat = t.category ? ` · 🏷️ ${t.category}` : '';
-  const fail = t.ok ? '' : ` · ⚠️ ${t.status}`;
-  const rem = t.remarks ? ` · "${t.remarks}"` : '';
-  return `💸 **-${rp(t.amount)}** → ${t.payee} (${t.type}) · ${time}${rem}${cat}${fail}`;
+/** The DM for one payment from the BCA mail. */
+function txCard(t) {
+  const { card, table, md } = require('./money-card.cjs');
+  return card('out', [
+    `### -${rp(t.amount)}\nKe **${md(t.payee || 'tanpa nama')}**${t.ok ? '' : `\n⚠️ ${md(t.status || 'gagal')}`}`,
+    table([
+      ['Jenis', md(t.type)],
+      ['Kategori', t.category ? md(t.category) : 'belum ada'],
+      ['Jam', wib(t.at, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })],
+      ['Catatan', md(t.remarks)],
+    ]),
+    `-# Bales pesan ini pakai \`kat <nama>\` buat ${t.category ? 'ganti' : 'ngasih'} kategori.`,
+  ]);
 }
 
 /**
  * One DM listing the rows a live sync just added (newest first, max 10).
  * Skips outgoing rows the myBCA email already DM'd (same amount, within a day)
  * and credits that already got a DM (bill match, or the phone's notification).
- * Returns null when nothing is left.
+ * Returns the card to send, or null when nothing is left.
  */
-function liveDigest(added, { skip = new Set(), nowMs = Date.now(), webUrl = 'https://invoice.decka.my.id/invoice/keuangan' } = {}) {
+function liveDigest(added, { skip = new Set(), nowMs = Date.now() } = {}) {
+  const { card, md } = require('./money-card.cjs');
   const emailed = (loadLedger().txs || []).filter((t) => t.notified);
   const fromEmail = (r) => r.dir === 'out' && emailed.some((t) => Math.abs(Number(t.amount) - r.amount) < 1
     && Math.abs((Number(t.at) || 0) - (r.at || dayStart(r.day))) <= DAY_MS * 1.5);
@@ -354,17 +362,16 @@ function liveDigest(added, { skip = new Set(), nowMs = Date.now(), webUrl = 'htt
   if (!rows.length) return null;
   const line = (r) => {
     const who = r.party || r.label || (r.desc ? r.desc.slice(0, 40) : 'tanpa keterangan');
-    const tag = r.category ? ` · 🏷️ ${r.category}` : '';
+    const tag = r.category ? `, ${md(r.category)}` : '';
     const when = r.pending ? 'pending' : wib(r.at || dayStart(r.day), { day: 'numeric', month: 'short' });
-    return `${r.dir === 'in' ? '🟢 **+' : '🔴 **-'}${rp(r.amount)}** · ${who} · ${when}${tag}`;
+    return `${r.dir === 'in' ? '🟢 **+' : '🔴 **-'}${rp(r.amount)}** ${md(who, 60)}\n-# ${when}${tag}`;
   };
   const shown = rows.slice(0, 10).map(line);
-  const more = rows.length > 10 ? `\n…dan ${rows.length - 10} lagi` : '';
+  const more = rows.length > 10 ? `\ndan ${rows.length - 10} lagi` : '';
   const inSum = rows.filter((r) => r.dir === 'in').reduce((n, r) => n + r.amount, 0);
   const outSum = rows.filter((r) => r.dir === 'out').reduce((n, r) => n + r.amount, 0);
-  const sums = [inSum ? `masuk ${rp(inSum)}` : '', outSum ? `keluar ${rp(outSum)}` : ''].filter(Boolean).join(' · ');
-  const warn = budgetWarnings(nowMs).join('\n');
-  return `🏦 **${rows.length} transaksi baru di BCA** (${sums})\n${shown.join('\n')}${more}${warn ? `\n\n${warn}` : ''}\n-# [Buka keuangan](<${webUrl}>)`;
+  const sums = [inSum ? `Masuk **${rp(inSum)}**` : '', outSum ? `Keluar **${rp(outSum)}**` : ''].filter(Boolean).join('\n');
+  return card('new', [`### ${rows.length} transaksi baru di BCA\n${sums}`, shown.join('\n') + more, budgetWarnings(nowMs).join('\n')]);
 }
 
 /** Sync, then DM each new row to the owner. Safe to call on a timer. */
@@ -376,8 +383,7 @@ async function pollAndNotify(client) {
   require('./bca-sync.cjs').request('email');
   const owner = await client.users.fetch(env().ownerId);
   for (const t of pending) {
-    const hint = t.category ? '' : '\n-# Bales pesan ini pakai `kat <nama>` buat ngasih kategori.';
-    const sent = await owner.send({ content: txLine(t) + hint, allowedMentions: { parse: [] } });
+    const sent = await owner.send(txCard(t));
     updateLedger((ledger) => {
       const x = ledger.txs.find((y) => y.id === t.id);
       if (x) x.notified = true;
@@ -1591,6 +1597,6 @@ module.exports = {
   parseLiveStatement, liveDay, partyFrom, partyFromTrailer,
   backfillCategories, scheduleAiCategories, rememberPayer, canonicalName,
   // exported for tests
-  htmlToText, fields, parseAmount, parseWibDate, parseEmail, wibRange, txLine,
+  htmlToText, fields, parseAmount, parseWibDate, parseEmail, wibRange, txCard,
   _listIds: listIds, _fetchMessage: fetchMessage, _updateLedger: updateLedger,
 };

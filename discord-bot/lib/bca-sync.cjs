@@ -163,7 +163,7 @@ function readJson(req, limit) {
 
 /**
  * Handle /api/finance/sync-*. Returns false when the path is not one of ours.
- * deps: { finance (bca-finance.cjs), notifyOwner(text) -> Promise, notifyNewRows?(text), queue?, now? }
+ * deps: { finance (bca-finance.cjs), notifyOwner(text) -> Promise, notifyNewRows?(card), queue?, now? }
  */
 function createHandler(deps) {
   const q = deps.queue || queue;
