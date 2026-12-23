@@ -1,0 +1,549 @@
+/**
+ * NITIP in Discord: /nitip opens a card, people order from it, the opener turns it into a bill.
+ * State and sums live in lib/nitip.cjs.
+ *
+ * Siggy can't read chat (no Message Content), so everything here is buttons and forms.
+ * Custom ids: ntp|<action>|<sessionId>|<args...>
+ *
+ * The public card is a Components V2 message. Private replies stay classic embeds, because the
+ * interaction guard may have to turn them into an edit, which can't switch a message to V2.
+ */
+const {
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, LabelBuilder, MessageFlags, ModalBuilder,
+  RoleSelectMenuBuilder, SectionBuilder, SeparatorBuilder, StringSelectMenuBuilder, TextDisplayBuilder,
+  TextInputBuilder, TextInputStyle, UserSelectMenuBuilder,
+} = require('discord.js');
+const N = require('../lib/nitip.cjs');
+
+const PREFIX = 'ntp|';
+const YELLOW = 0xf5b301;
+const COLOR = { open: YELLOW, closed: 0x80848e, cancelled: 0x80848e, billed: 0x27ae60 };
+const CARD_BUDGET = 3200;   // Discord allows 4000 characters of text on the whole card
+const SEP = '~';            // between the two parts of a select value
+// Bills belong in this channel no matter where the order was opened.
+const INVOICE_CHANNEL = { '1455014277197860908': '1459522899932086420' };
+
+const nitipCommands = [
+  { name: 'nitip', description: 'Buka nitip makan: orang tinggal klik dan pilih menu' },
+  { name: 'nitip-menu', description: 'Ubah menu dan harga tempat makan, atau tambah tempat baru' },
+];
+
+const id = (...parts) => `${PREFIX}${parts.join('|')}`;
+const button = (customId, label, style, emoji) => {
+  const b = new ButtonBuilder().setCustomId(customId).setLabel(N.cut(label, 80)).setStyle(style);
+  return emoji ? b.setEmoji(emoji) : b;
+};
+const row = (...c) => new ActionRowBuilder().addComponents(...c);
+const text = (t) => new TextDisplayBuilder().setContent(t);
+const line = () => new SeparatorBuilder();
+const label = (title, description) => {
+  const l = new LabelBuilder().setLabel(N.cut(title, 45));
+  return description ? l.setDescription(N.cut(description, 100)) : l;
+};
+const input = (customId, style = TextInputStyle.Short) => new TextInputBuilder().setCustomId(customId).setStyle(style);
+/** Names go into markdown; a stray * or _ must not eat the rest of the line. */
+const md = (s) => String(s).replace(/([\\*_~|>#[\]()])/g, '\\$1');
+const who = (o) => (o.userId ? `<@${o.userId}>` : `**${md(o.name)}**`);
+const problem = (msg) => ({ content: msg, embeds: [], components: [], ephemeral: true, allowedMentions: { parse: [] } });
+
+// ---------- public card ----------
+function orderLines(orders, budget) {
+  const out = [];
+  let used = 0;
+  for (const o of orders) {
+    const price = N.unpriced(o.lines) ? 'harga nyusul' : N.short(N.sum(o.lines));
+    const l = `${who(o)} **${price}** ${md(o.lines.map(N.lineText).join(', '))}`;
+    if (used + l.length > budget) { out.push(`dan ${orders.length - out.length} orang lagi, lengkapnya di **Atur**`); break; }
+    out.push(l);
+    used += l.length + 1;
+  }
+  return out.join('\n');
+}
+
+function statusLine(s) {
+  if (s.status === 'billed') return 'Udah jadi tagihan';
+  if (s.status === 'cancelled') return 'Dibatalin';
+  if (s.status === 'closed') return 'Udah ditutup';
+  if (!s.deadline) return 'Masih buka';
+  const t = Math.floor(s.deadline / 1000);
+  return `Tutup <t:${t}:t>, <t:${t}:R>`;
+}
+
+function cardComponents(s) {
+  const places = N.activePlaces(s);
+  const all = N.people(s);
+  const open = s.status === 'open';
+  const single = places.length === 1;
+  const box = new ContainerBuilder().setAccentColor(COLOR[s.status]);
+
+  box.addTextDisplayComponents(text(`## ${single ? md(places[0].name) : 'Nitip makan'}\nYang beli <@${s.creator.id}>\n${statusLine(s)}`));
+
+  if (s.status !== 'cancelled') {
+    for (const p of places) {
+      const here = all.map((o) => ({ ...o, lines: o.lines.filter((l) => l.place === p.name) })).filter((o) => o.lines.length);
+      if (!single) {
+        box.addSeparatorComponents(line());
+        const head = text(`### ${md(p.name)}`);
+        // The button sits next to the place it orders from.
+        if (open) box.addSectionComponents(new SectionBuilder().addTextDisplayComponents(head).setButtonAccessory(button(id('form', s.id, p.index), 'Pesen', ButtonStyle.Success)));
+        else box.addTextDisplayComponents(head);
+      } else box.addSeparatorComponents(line());
+      const list = orderLines(here, CARD_BUDGET / places.length);
+      box.addTextDisplayComponents(text(list || '-# Belum ada yang pesen'));
+    }
+    if (all.length) {
+      const missing = all.filter((o) => N.unpriced(o.lines)).length;
+      box.addSeparatorComponents(line());
+      box.addTextDisplayComponents(text(`**${all.length} orang, ${N.rp(N.total(s))}**${missing ? `\n-# ${missing} orang harganya nyusul` : ''}`));
+    }
+  }
+
+  const buttons = [];
+  if (open) {
+    if (single) buttons.push(button(id('form', s.id, places[0].index), 'Pesen', ButtonStyle.Success));
+    buttons.push(button(id('again', s.id), 'Kayak biasa', ButtonStyle.Primary));
+  }
+  buttons.push(button(id('manage', s.id), 'Atur', ButtonStyle.Secondary));
+  box.addActionRowComponents(row(...buttons));
+  return [box];
+}
+
+function cardPayload(s) {
+  const ping = s.roles?.length ? [text(`${s.roles.map((r) => `<@&${r}>`).join(' ')} mau nitip apa?`)] : [];
+  return { components: [...ping, ...cardComponents(s)], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } };
+}
+
+/**
+ * Redraw the card. Several people order in the same second, so redraws of one card run one after
+ * the other and always draw the newest state; clicks that arrive meanwhile share the next redraw.
+ */
+const redraws = new Map();
+function refreshCard(client, sid) {
+  const cur = redraws.get(sid);
+  if (cur) { cur.again = true; return cur.done; }
+  const job = { again: false };
+  redraws.set(sid, job);
+  job.done = (async () => {
+    do {
+      job.again = false;
+      try {
+        const s = N.getSession(sid);
+        if (s?.messageId) {
+          const channel = await client.channels.fetch(s.channelId);
+          await channel.messages.edit(s.messageId, cardPayload(s));
+        }
+      } catch (e) { console.error(`[Nitip] redraw ${sid} failed:`, e.message); }
+    } while (job.again);
+    redraws.delete(sid);
+  })();
+  return job.done;
+}
+
+// ---------- forms ----------
+function openModal(guildId) {
+  const names = N.placeNames().slice(0, N.SELECT_MAX);
+  const menus = N.readMenus();
+  const modal = new ModalBuilder().setCustomId(id('open')).setTitle('Buka nitip');
+  if (names.length) {
+    modal.addLabelComponents(label('Dari mana?', 'Boleh lebih dari satu').setStringSelectMenuComponent(
+      new StringSelectMenuBuilder().setCustomId('places').setPlaceholder('Pilih tempat').setRequired(false)
+        .setMinValues(0).setMaxValues(Math.min(names.length, N.MAX_PLACES))
+        .addOptions(names.map((n) => ({ label: N.cut(n, 100), value: N.cut(n, 100), description: `${menus[n].items.length} menu` })))));
+  }
+  modal.addLabelComponents(
+    label('Tempat lain', 'Yang belum ada di daftar. Orang ngetik sendiri pesenannya')
+      .setTextInputComponent(input('other').setRequired(false).setMaxLength(100).setPlaceholder('Warteg, Gacoan')),
+    label('Tutup jam berapa?', 'Kosongin kalau mau nutup sendiri')
+      .setTextInputComponent(input('deadline').setRequired(false).setMaxLength(5).setPlaceholder('11:45')),
+  );
+  const roles = new RoleSelectMenuBuilder().setCustomId('roles').setRequired(false).setMinValues(0).setMaxValues(5).setPlaceholder('Gak manggil siapa-siapa');
+  const last = N.readDB().roles[guildId] || [];
+  if (last.length) roles.setDefaultRoles(last);
+  modal.addLabelComponents(label('Panggil siapa?', 'Role yang di-ping sekali pas dibuka').setRoleSelectMenuComponent(roles));
+  return modal;
+}
+
+function orderModal(s, place, targetKey) {
+  const menu = N.getMenu(place.name);
+  const options = (menu?.options || []).slice(0, 3);
+  const groups = N.menuGroups(menu, 4 - options.length);
+  const modal = new ModalBuilder().setCustomId(id('order', s.id, place.index, targetKey || '')).setTitle(N.cut(`Pesen ${place.name}`, 45));
+
+  groups.forEach((g, i) => modal.addLabelComponents(label(g.label, i === 0 ? 'Boleh lebih dari satu' : null).setStringSelectMenuComponent(
+    new StringSelectMenuBuilder().setCustomId(`m${i}`).setPlaceholder('Pilih menu').setRequired(false).setMinValues(0).setMaxValues(g.items.length)
+      .addOptions(g.items.map((it) => ({ label: N.cut(it.name, 100), value: N.cut(it.name, 100), description: N.rp(it.price) }))))));
+  options.forEach((o, i) => modal.addLabelComponents(label(o.name).setStringSelectMenuComponent(
+    new StringSelectMenuBuilder().setCustomId(`o${i}`).setPlaceholder('Bebas').setRequired(false).setMinValues(0).setMaxValues(1)
+      .addOptions(o.choices.map((c) => ({ label: N.cut(c, 100), value: N.cut(c, 100) }))))));
+
+  modal.addLabelComponents(groups.length
+    ? label('Catatan', 'Gak ada di menu? Tulis di sini aja: es teh 5k')
+      .setTextInputComponent(input('text').setRequired(false).setMaxLength(200).setPlaceholder('Gak pake sayur'))
+    : label('Mau pesen apa?', 'Satu baris satu pesenan. Harganya boleh nyusul')
+      .setTextInputComponent(input('text', TextInputStyle.Paragraph).setRequired(true).setMaxLength(400).setPlaceholder('Nasi ayam 18k\nEs teh 5k')));
+  return modal;
+}
+
+function setupModal(s) {
+  const active = N.activePlaces(s).map((p) => p.name);
+  const names = [...new Set([...active, ...N.placeNames()])].slice(0, N.SELECT_MAX);
+  const deadline = input('deadline').setRequired(false).setMaxLength(5).setPlaceholder('11:45');
+  if (s.deadline && s.deadline > Date.now()) deadline.setValue(N.wibTime(s.deadline));
+  return new ModalBuilder().setCustomId(id('setup', s.id)).setTitle('Ganti tempat atau jam').addLabelComponents(
+    label('Tempat', 'Kalau dicopot, yang udah pesen di situ dikasih tau').setStringSelectMenuComponent(
+      new StringSelectMenuBuilder().setCustomId('places').setRequired(false).setMinValues(0).setMaxValues(Math.min(names.length, N.MAX_PLACES))
+        .addOptions(names.map((n) => ({ label: N.cut(n, 100), value: N.cut(n, 100), default: active.includes(n) })))),
+    label('Tempat lain', 'Yang belum ada di daftar').setTextInputComponent(input('other').setRequired(false).setMaxLength(100).setPlaceholder('Warteg, Gacoan')),
+    label('Tutup jam berapa?', 'Kosongin kalau mau nutup sendiri').setTextInputComponent(deadline),
+  );
+}
+
+/** The name this person already goes by on bills, so recaps keep them as one person. */
+function billNameOf() {
+  const names = new Map();
+  const { readDB } = require('../utils/invoice-db.cjs');
+  for (const inv of Object.values(readDB().invoices).sort((a, b) => a.createdAt - b.createdAt)) {
+    for (const p of inv.participants || []) if (/^\d+$/.test(String(p.userId))) names.set(String(p.userId), p.username);
+  }
+  return (o) => (o.userId && names.get(o.userId)) || o.name;
+}
+
+function billModal(s) {
+  const names = N.billNames(s, billNameOf());
+  const title = N.activePlaces(s).filter((p) => names.some((o) => o.lines.some((l) => l.place === p.name))).map((p) => p.name).join(' + ');
+  let body = s.draft?.people || N.billText(names);
+  if (body.length > 3900) body = body.split('\n').map((l) => N.cut(l, Math.floor(3900 / names.length) - 1)).join('\n');
+  const extra = input('extra').setRequired(false).setMaxLength(12).setPlaceholder('10k');
+  if (s.draft?.extra) extra.setValue(s.draft.extra);
+  return new ModalBuilder().setCustomId(id('bill', s.id)).setTitle('Jadiin tagihan').addLabelComponents(
+    label('Judul').setTextInputComponent(input('title').setRequired(true).setMaxLength(100).setValue(N.cut(s.draft?.title || title || 'Makan siang', 100))),
+    label('Orang dan harganya', 'Betulin kalau harganya beda. Tanda ? wajib diganti harga')
+      .setTextInputComponent(input('people', TextInputStyle.Paragraph).setRequired(true).setMaxLength(4000).setValue(body)),
+    label('Ongkir atau parkir', 'Dibagi rata ke semua orang di atas').setTextInputComponent(extra),
+  );
+}
+
+function menuModal(place) {
+  const menu = place ? N.getMenu(place) : null;
+  const body = input('body', TextInputStyle.Paragraph).setRequired(true).setMaxLength(4000)
+    .setPlaceholder('# Makanan\nNasi goreng 15k\n# Minuman\nEs teh 5k\n? Pedas: Gak pedes, Sedeng, Pedes');
+  if (menu) body.setValue(N.menuToText(menu).slice(0, 4000));
+  const name = input('name').setRequired(true).setMaxLength(45);
+  if (place) name.setValue(place);
+  return new ModalBuilder().setCustomId(id('menusave')).setTitle(place ? N.cut(`Menu ${place}`, 45) : 'Tempat baru').addLabelComponents(
+    label('Nama tempat').setTextInputComponent(name),
+    label('Menu', 'Satu baris satu menu. # buat kategori, ? buat pilihan').setTextInputComponent(body),
+  );
+}
+
+// ---------- private panels ----------
+function orderPanel(s, key, actorId, note) {
+  const order = N.findOrder(s, key);
+  const lines = order ? N.linesOf(s, order) : [];
+  const mine = key === actorId;
+  const locked = N.mayEdit(s, actorId, key);
+  const embed = new EmbedBuilder().setColor(YELLOW).setTitle(mine ? 'Pesenan lo' : N.cut(`Pesenan ${order?.name || 'orang'}`, 256));
+  embed.setDescription(N.cut([
+    note,
+    lines.map((l) => `**${l.price == null ? 'harga nyusul' : N.short(l.price * l.qty)}** ${md(N.lineText(l))}`).join('\n') || 'Masih kosong.',
+    lines.length > 1 ? `Total **${N.rp(N.sum(lines))}**` : null,
+    locked,
+  ].filter(Boolean).join('\n\n'), 4000));
+
+  const components = [];
+  if (!locked) {
+    const places = N.activePlaces(s);
+    components.push(row(...places.map((p) => button(id('form', s.id, p.index, mine ? '' : key),
+      places.length > 1 ? p.name : (lines.length ? 'Tambah' : 'Pesen'), lines.length ? ButtonStyle.Secondary : ButtonStyle.Success))));
+    if (lines.length) {
+      components.push(row(new StringSelectMenuBuilder().setCustomId(id('rm', s.id, key)).setPlaceholder('Hapus yang mana?')
+        .addOptions(order.lines.map((l, i) => ({ l, i })).filter(({ l }) => lines.includes(l))
+          .map(({ l, i }) => ({ label: N.cut(N.lineText(l), 100), value: N.cut(`${i}${SEP}${l.name}`, 100), description: l.price == null ? 'Harga nyusul' : N.rp(l.price) })))));
+    }
+  }
+  return { content: '', embeds: [embed], components, ephemeral: true };
+}
+
+function managePanel(s, note) {
+  const all = N.people(s);
+  const list = N.shoppingText(s);
+  const missing = all.filter((o) => N.unpriced(o.lines));
+  const embed = new EmbedBuilder().setColor(COLOR[s.status])
+    .setTitle(all.length ? `Belanjaan ${all.length} orang, ${N.rp(N.total(s))}` : 'Belum ada yang pesen')
+    .setDescription(N.cut([
+      note,
+      list ? `\`\`\`\n${N.cut(list, 3000)}\n\`\`\`` : null,
+      missing.length ? `Harganya belum ada: ${missing.map(who).join(', ')}` : null,
+    ].filter(Boolean).join('\n\n') || 'Pesenan orang bakal kejumlah di sini, tinggal dibaca pas mesen.', 4000));
+
+  const rows = [];
+  if (s.status === 'billed') {
+    embed.setFooter({ text: 'Udah jadi tagihan' });
+    if (s.invoiceId && !require('../utils/invoice-db.cjs').getInvoice(s.invoiceId)) {
+      embed.setFooter({ text: 'Tagihannya udah dihapus, bisa dibikin lagi' });
+      rows.push(row(button(id('billform', s.id), 'Bikin tagihan lagi', ButtonStyle.Primary)));
+    }
+  } else if (s.status === 'cancelled') {
+    rows.push(row(button(id('reopen', s.id), 'Buka lagi', ButtonStyle.Success)));
+  } else {
+    const first = s.status === 'open'
+      ? [button(id('close', s.id), 'Tutup nitip', all.length ? ButtonStyle.Primary : ButtonStyle.Secondary)]
+      : [button(id('billform', s.id), 'Jadiin tagihan', ButtonStyle.Success).setDisabled(!all.length), button(id('reopen', s.id), 'Buka lagi', ButtonStyle.Secondary)];
+    rows.push(row(...first, button(id('people', s.id), 'Pesenan orang', ButtonStyle.Secondary)));
+    rows.push(row(button(id('setupform', s.id), 'Ganti tempat atau jam', ButtonStyle.Secondary), button(id('cancel', s.id), 'Batalin', ButtonStyle.Danger)));
+  }
+  return { content: '', embeds: [embed], components: rows, ephemeral: true };
+}
+
+function peoplePanel(s) {
+  const rows = [
+    row(new UserSelectMenuBuilder().setCustomId(id('pick', s.id)).setPlaceholder('Pilih orang di server')),
+  ];
+  const had = s.orders.filter((o) => N.linesOf(s, o).length).slice(0, 25);
+  if (had.length) {
+    rows.push(row(new StringSelectMenuBuilder().setCustomId(id('pickhad', s.id)).setPlaceholder('Yang udah pesen')
+      .addOptions(had.map((o) => ({ label: N.cut(o.name, 100), value: o.key, description: N.cut(N.linesOf(s, o).map(N.lineText).join(', '), 100) })))));
+  }
+  rows.push(row(button(id('guestform', s.id), 'Gak ada di Discord', ButtonStyle.Secondary), button(id('manage', s.id, 'back'), 'Balik', ButtonStyle.Secondary)));
+  return { content: '', embeds: [new EmbedBuilder().setColor(YELLOW).setTitle('Pesenan siapa?').setDescription('Buat mesenin atau ngubah pesenan orang lain.')], components: rows, ephemeral: true };
+}
+
+// ---------- handlers ----------
+const isPrivate = (i) => !!i.message?.flags?.has?.(MessageFlags.Ephemeral);
+/** Answer in place when the click came from a private panel, otherwise open a new private panel. */
+function show(interaction, payload) {
+  if (!isPrivate(interaction)) return interaction.reply({ ...payload, allowedMentions: { parse: [] } });
+  const { ephemeral, ...rest } = payload;
+  return interaction.update({ ...rest, allowedMentions: { parse: [] } });
+}
+/** A refusal never replaces the panel the person was working in. */
+const refuse = (interaction, msg) => interaction.reply(problem(msg));
+
+const personOf = (user, member) => ({ key: user.id, userId: user.id, name: N.cut(N.clean(member?.displayName || user.globalName || user.username) || user.username, 32) });
+const values = (interaction, field) => (interaction.fields.fields.has(field) ? interaction.fields.getStringSelectValues(field) || [] : []);
+
+function placesFrom(interaction) {
+  const picked = [...values(interaction, 'places')];
+  const known = N.placeNames();
+  for (const raw of (interaction.fields.getTextInputValue('other') || '').split(/[,\n]/)) {
+    const name = N.cut(N.clean(raw), 45);
+    if (!name) continue;
+    const same = [...picked, ...known].find((k) => k.toLowerCase() === name.toLowerCase());
+    if (!picked.includes(same || name)) picked.push(same || name);
+  }
+  return picked;
+}
+function deadlineFrom(interaction) {
+  const raw = (interaction.fields.getTextInputValue('deadline') || '').trim();
+  const at = raw ? N.parseDeadline(raw) : null;
+  return { at, warn: raw && !at ? `Jam \`${N.clean(raw)}\` gak kebaca atau udah lewat, jadi nitipnya buka tanpa batas jam. Bisa diatur di **Atur**.` : null };
+}
+
+const handleNitip = (interaction) => interaction.showModal(openModal(interaction.guildId));
+
+function handleNitipMenu(interaction) {
+  if (!mayEditMenu(interaction)) return refuse(interaction, 'Yang bisa ngubah menu cuma admin server.');
+  const names = N.placeNames().sort((a, b) => a.localeCompare(b)).slice(0, N.SELECT_MAX);
+  const menus = N.readMenus();
+  const rows = [];
+  if (names.length) {
+    rows.push(row(new StringSelectMenuBuilder().setCustomId(id('menupick')).setPlaceholder('Ubah menu yang mana?')
+      .addOptions(names.map((n) => ({ label: N.cut(n, 100), value: N.cut(n, 100), description: `${menus[n].items.length} menu` })))));
+  }
+  rows.push(row(button(id('menunew'), 'Tempat baru', ButtonStyle.Success)));
+  return interaction.reply({ embeds: [new EmbedBuilder().setColor(YELLOW).setTitle('Menu tempat makan').setDescription('Harga yang diubah kepake buat pesenan berikutnya. Yang udah kepesen gak ikut berubah.')], components: rows, ephemeral: true });
+}
+// Prices here end up on people's bills.
+const mayEditMenu = (interaction) => !!interaction.memberPermissions?.has('ManageGuild');
+
+async function submitOpen(interaction) {
+  const places = placesFrom(interaction);
+  if (!places.length) return refuse(interaction, 'Pilih tempatnya dulu. Ketik `/nitip` lagi.');
+  if (places.length > N.MAX_PLACES) return refuse(interaction, `Maksimal ${N.MAX_PLACES} tempat sekaligus. Ketik \`/nitip\` lagi.`);
+  const { at, warn } = deadlineFrom(interaction);
+  const roles = [...(interaction.fields.getSelectedRoles('roles')?.keys() || [])];
+  const s = N.createSession({
+    guildId: interaction.guildId, channelId: interaction.channelId, places, deadline: at, roles,
+    creator: { id: interaction.user.id, username: interaction.user.username },
+  });
+  await interaction.reply({ ...cardPayload(s), allowedMentions: { roles } });
+  const msg = await interaction.fetchReply();
+  N.updateSession(s.id, (x) => { x.messageId = msg.id; return {}; });
+  // Someone may have ordered before the message id was stored.
+  if (N.getSession(s.id).orders.length) await refreshCard(interaction.client, s.id);
+  if (warn) await interaction.followUp(problem(warn));
+}
+
+async function submitOrder(interaction, s, [index, target]) {
+  const place = s.places[Number(index)];
+  const picked = [0, 1, 2, 3].flatMap((i) => values(interaction, `m${i}`));
+  const opts = [0, 1, 2].flatMap((i) => values(interaction, `o${i}`));
+  const lines = N.linesFromForm({ place: place.name, picked, opts, text: interaction.fields.getTextInputValue('text') || '' });
+  const person = target ? N.findOrder(s, target) : personOf(interaction.user, interaction.member);
+  if (!person) return refuse(interaction, 'Orangnya gak ketemu, pilih ulang dari **Atur**.');
+  const r = N.addLines(s.id, interaction.user.id, { key: person.key, userId: person.userId, name: person.name }, lines);
+  if (r.error) return refuse(interaction, r.error);
+  await show(interaction, orderPanel(r.session, person.key, interaction.user.id, 'Kecatet.'));
+  return refreshCard(interaction.client, s.id);
+}
+
+async function submitSetup(interaction, s) {
+  const { at, warn } = deadlineFrom(interaction);
+  const r = N.setPlaces(s.id, interaction.user.id, placesFrom(interaction), at);
+  if (r.error) return refuse(interaction, r.error);
+  await show(interaction, managePanel(r.session, warn || 'Udah diganti.'));
+  await refreshCard(interaction.client, s.id);
+  const ids = r.affected.filter((o) => o.userId && o.userId !== s.creator.id).map((o) => o.userId);
+  if (!ids.length) return;
+  // They ordered something they will not get, so this one has to ping.
+  const channel = await interaction.client.channels.fetch(s.channelId);
+  await channel.send({
+    content: `${ids.map((u) => `<@${u}>`).join(' ')} ${r.dropped.map(md).join(', ')} gak jadi. Pesen lagi di kartunya ya, sekarang: ${N.activePlaces(r.session).map((p) => md(p.name)).join(', ')}.`,
+    allowedMentions: { users: ids },
+    reply: s.messageId ? { messageReference: s.messageId, failIfNotExists: false } : undefined,
+  });
+}
+
+async function submitBill(interaction, s) {
+  const draft = { title: interaction.fields.getTextInputValue('title'), people: interaction.fields.getTextInputValue('people'), extra: interaction.fields.getTextInputValue('extra') || '' };
+  const parsed = N.parseBill(draft.people, N.billNames(s, billNameOf()), draft.extra, s.creator.id);
+  if (parsed.error) {
+    // Keep what was typed; the button reopens the form with it.
+    N.updateSession(s.id, (x) => { x.draft = draft; return {}; });
+    return interaction.reply({ content: `${parsed.error}\n\nKetikan lo kesimpen.`, components: [row(button(id('billform', s.id), 'Lanjut betulin', ButtonStyle.Primary))], ephemeral: true });
+  }
+  await (isPrivate(interaction) ? interaction.deferUpdate() : interaction.deferReply({ ephemeral: true }));
+
+  const { getInvoice } = require('../utils/invoice-db.cjs');
+  const claim = N.claimBilling(s.id, interaction.user.id, (inv) => !getInvoice(inv));
+  if (claim.error) return interaction.followUp(problem(claim.error));
+
+  const channelId = INVOICE_CHANNEL[s.guildId] || s.channelId;
+  try {
+    const { invoice, rewards } = await require('./invoice-simple.cjs').createAndPostInvoice({
+      guild: interaction.guild, channelId, creator: { id: interaction.user.id, username: interaction.user.username },
+      title: N.clean(draft.title) || 'Makan siang', date: N.wibDate(s.createdAt), participants: parsed.participants,
+    });
+    const done = N.finishBilling(s.id, invoice.id);
+    await refreshCard(interaction.client, s.id);
+    const link = `https://discord.com/channels/${s.guildId}/${channelId}/${invoice.messageId}`;
+    const gifts = rewards.map((r) => `\n<@${r.userId}> gratis ${N.rp(r.amount)}, hadiah koleksi GIF ${r.category}.`).join('');
+    return interaction.editReply({ ...managePanel(done.session, `Tagihannya jadi: ${link}${gifts}`), ephemeral: undefined });
+  } catch (e) {
+    console.error(`[Nitip] bill for ${s.id} failed:`, e);
+    N.releaseBilling(s.id);
+    N.updateSession(s.id, (x) => { x.draft = draft; return {}; });
+    return interaction.followUp(problem('Tagihannya gagal dibikin, belum ada yang ketagih. Coba klik **Jadiin tagihan** lagi, ketikan lo kesimpen.'));
+  }
+}
+
+function submitMenu(interaction) {
+  if (!mayEditMenu(interaction)) return refuse(interaction, 'Yang bisa ngubah menu cuma admin server.');
+  const raw = N.cut(N.clean(interaction.fields.getTextInputValue('name')), 45);
+  if (!raw) return refuse(interaction, 'Nama tempatnya kosong.');
+  const name = N.placeNames().find((n) => n.toLowerCase() === raw.toLowerCase()) || raw;
+  const { menu, error } = N.textToMenu(interaction.fields.getTextInputValue('body'));
+  if (error) return refuse(interaction, `${error}\n\nMenunya belum kesimpen.`);
+  N.saveMenu(name, menu);
+  const extra = menu.options.length ? `, pilihan: ${menu.options.map((o) => md(o.name)).join(', ')}` : '';
+  return show(interaction, { content: `Menu **${md(name)}** kesimpen: ${menu.items.length} menu${extra}.`, embeds: [], components: [], ephemeral: true });
+}
+
+/** Every button, select and form whose custom id starts with ntp|. */
+async function handleNitipInteraction(interaction) {
+  const [, action, sid, ...args] = interaction.customId.split('|');
+  if (action === 'open') return submitOpen(interaction);
+  if (action === 'menusave') return submitMenu(interaction);
+  if (action === 'menunew' || action === 'menupick') {
+    if (!mayEditMenu(interaction)) return refuse(interaction, 'Yang bisa ngubah menu cuma admin server.');
+    return interaction.showModal(menuModal(action === 'menupick' ? interaction.values[0] : null));
+  }
+
+  const s = N.getSession(sid);
+  if (!s) return refuse(interaction, 'Nitip ini udah gak ada.');
+  const me = interaction.user.id;
+  const client = interaction.client;
+
+  switch (action) {
+    case 'form': {
+      const [index, target] = args;
+      const place = s.places[Number(index)];
+      const no = N.mayEdit(s, me, target || me) || (!place || place.off ? 'Tempat itu udah gak jadi.' : null);
+      if (no) return refuse(interaction, no);
+      // On the card, someone who already ordered here wants to see or change it; "Tambah" in the panel adds more.
+      if (!isPrivate(interaction) && N.findOrder(s, me)?.lines.some((l) => l.place === place.name)) return show(interaction, orderPanel(s, me, me));
+      return interaction.showModal(orderModal(s, { ...place, index: Number(index) }, target));
+    }
+    case 'order': return submitOrder(interaction, s, args);
+    case 'again': {
+      const r = N.repeatLast(sid, personOf(interaction.user, interaction.member));
+      if (r.error) return refuse(interaction, r.error);
+      await show(interaction, orderPanel(r.session, me, me, r.already ? 'Lo udah pesen.' : 'Kecatet, sama kayak terakhir.'));
+      return r.already ? undefined : refreshCard(client, sid);
+    }
+    case 'rm': {
+      const [index, ...name] = interaction.values[0].split(SEP);
+      const r = N.removeLine(sid, me, args[0], Number(index), name.join(SEP));
+      if (r.error) return refuse(interaction, r.error);
+      await show(interaction, orderPanel(r.session, args[0], me, 'Dihapus.'));
+      return refreshCard(client, sid);
+    }
+  }
+
+  // "Atur" is the opener's panel; for anyone else it is their own order.
+  if (action === 'manage' && me !== s.creator.id) return show(interaction, orderPanel(s, me, me));
+
+  // Everything below is for whoever opened it.
+  if (me !== s.creator.id) return refuse(interaction, `Ini cuma buat <@${s.creator.id}> yang buka nitipnya.`);
+  switch (action) {
+    case 'manage': return show(interaction, managePanel(s));
+    case 'close': case 'reopen': case 'cancel': {
+      const r = N.setStatus(sid, me, { close: 'closed', reopen: 'open', cancel: 'cancelled' }[action]);
+      if (r.error) return refuse(interaction, r.error);
+      await show(interaction, managePanel(r.session, { close: 'Udah ditutup.', reopen: 'Dibuka lagi.', cancel: 'Dibatalin. Pesenannya masih kesimpen kalau mau dibuka lagi.' }[action]));
+      return refreshCard(client, sid);
+    }
+    case 'people': return show(interaction, peoplePanel(s));
+    case 'pick': case 'pickhad': {
+      const key = interaction.values[0];
+      if (action === 'pick') {
+        const user = interaction.users.get(key);
+        if (user.bot) return refuse(interaction, 'Itu bot, gak makan.');
+        const r = N.ensurePerson(sid, me, personOf(user, interaction.members?.get(key)));
+        if (r.error) return refuse(interaction, r.error);
+      }
+      return show(interaction, orderPanel(N.getSession(sid), key, me));
+    }
+    case 'guestform':
+      return interaction.showModal(new ModalBuilder().setCustomId(id('guest', sid)).setTitle('Pesenin orang')
+        .addLabelComponents(label('Namanya siapa?').setTextInputComponent(input('name').setRequired(true).setMaxLength(32))));
+    case 'guest': {
+      const r = N.guestKey(sid, me, interaction.fields.getTextInputValue('name'));
+      return r.error ? refuse(interaction, r.error) : show(interaction, orderPanel(r.session, r.key, me));
+    }
+    case 'setupform': return interaction.showModal(setupModal(s));
+    case 'setup': return submitSetup(interaction, s);
+    case 'billform':
+      if (!N.people(s).length) return refuse(interaction, 'Belum ada yang pesen.');
+      return interaction.showModal(billModal(s));
+    case 'bill': return submitBill(interaction, s);
+  }
+}
+
+/** Every minute: close what is past its deadline and tell whoever opened it. */
+async function tick(client) {
+  for (const s of N.closeDue()) {
+    await refreshCard(client, s.id);
+    try {
+      const n = N.people(s).length;
+      const channel = await client.channels.fetch(s.channelId);
+      await channel.send({
+        content: `<@${s.creator.id}> nitipnya udah tutup, ${n ? `${n} orang pesen. Belanjaannya ada di **Atur**.` : 'gak ada yang pesen.'}`,
+        allowedMentions: { users: [s.creator.id] },
+        reply: s.messageId ? { messageReference: s.messageId, failIfNotExists: false } : undefined,
+      });
+    } catch (e) { console.error(`[Nitip] close notice ${s.id} failed:`, e.message); }
+  }
+}
+
+module.exports = { PREFIX, nitipCommands, handleNitip, handleNitipMenu, handleNitipInteraction, tick, refreshCard, cardPayload };

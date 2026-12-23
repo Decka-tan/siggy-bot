@@ -266,6 +266,38 @@ async function processInvoiceCreateModal(interaction) {
 }
 
 /**
+ * Create an invoice and post its card in a channel, for callers that have no /invoice-create form
+ * to answer (nitip). Throws when the card can't be posted, and then leaves no invoice behind.
+ * Returns { invoice, rewards }.
+ */
+async function createAndPostInvoice({ guild, channelId, creator, title, date, participants }) {
+  // Reach the channel first: nothing has been written if this fails.
+  const channel = await guild.channels.fetch(channelId);
+  const { id } = createInvoice(guild.id, channelId, creator, title, date);
+  let rewards = [];
+  try {
+    const added = addParticipants(id, participants);
+    if (!added.success) throw new Error(added.error);
+    await matchParticipantsToGuild(added.invoice, guild);
+    const message = await channel.send({ embeds: [renderInvoiceEmbed(added.invoice)], components: buildInvoiceComponents(id) });
+    updateInvoiceMessage(id, message.id);
+  } catch (err) {
+    deleteInvoice(id);
+    throw err;
+  }
+
+  // From here the bill exists and is visible, so nothing below may undo it.
+  const invoice = getInvoice(id);
+  try {
+    rewards = require('../utils/gif-collection.cjs').applyLunchRewards(invoice);
+    if (rewards.length) await channel.messages.edit(invoice.messageId, { embeds: [renderInvoiceEmbed(invoice)] });
+  } catch (e) { console.error(`[Invoice] GIF reward on ${id} failed:`, e.message); }
+  // DMs go out one by one; don't keep the person who clicked waiting for them.
+  sendInvoiceNotifications(invoice, guild).catch((e) => console.error(`[Invoice] DMs for ${id} failed:`, e.message));
+  return { invoice, rewards };
+}
+
+/**
  * Match invoice participants to guild members by username
  * This enables DM for users who were added without @mention
  */
@@ -1959,6 +1991,7 @@ async function refreshInvoiceMessage(invoiceId, guild) {
 
 module.exports = {
   handleInvoiceCreateSimple,
+  createAndPostInvoice,
   processInvoiceCreateModal,
   processMarkPaidModal,
   handleInvoiceRecap,

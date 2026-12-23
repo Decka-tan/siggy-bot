@@ -9,6 +9,8 @@ const FILES = [
   'invoices.json',
   'payment-info.json',
   'gif-collection.json',
+  'nitip.json',
+  'food-menus.json',
 ];
 
 const s3 = new S3Client({

@@ -1,0 +1,266 @@
+// Nitip end to end with fake interactions: real builders, real files in a temp dir, fake Discord.
+// All people, places and prices are made up.
+const { test, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'siggy-nitip-'));
+process.env.NITIP_DB_PATH = path.join(dir, 'nitip.json');
+process.env.FOOD_MENU_PATH = path.join(dir, 'menus.json');
+process.env.INVOICE_DB_PATH = path.join(dir, 'invoices.json');
+process.env.GIF_COLLECTION_DB_PATH = path.join(dir, 'gif.json');
+
+const { MessageFlags, MessageFlagsBitField, Collection } = require('discord.js');
+const N = require('../lib/nitip.cjs');
+const nitip = require('../commands/nitip.cjs');
+const invoiceDb = require('../utils/invoice-db.cjs');
+
+const MENUS = {
+  Ayam: { items: [{ name: 'Paha', price: 15000 }, { name: 'Dada', price: 16000 }], options: [{ name: 'Sambel', choices: ['Pisah', 'Campur'] }] },
+  Kopi: { items: [{ name: 'Latte', price: 10000 }], options: [] },
+  Besar: { items: Array.from({ length: 40 }, (_, i) => ({ name: `Item ${i}`, price: 5000 + i * 100, category: i < 18 ? 'Teh' : 'Es' })), options: [{ name: 'Gula', choices: ['Normal', 'Dikit'] }, { name: 'Es', choices: ['Normal', 'Dikit'] }] },
+};
+const OWNER = { id: '100000000000000001', username: 'owner' };
+const ANI = { id: '100000000000000002', username: 'ani' };
+const BUDI = { id: '100000000000000003', username: 'budi' };
+
+const json = (c) => c.map((x) => (x.toJSON ? x.toJSON() : x));
+const all = (v, out = []) => { if (Array.isArray(v)) v.forEach((x) => all(x, out)); else if (v && typeof v === 'object') { out.push(v); Object.values(v).forEach((x) => all(x, out)); } return out; };
+const textOf = (p) => all([json(p.components || []), (p.embeds || []).map((e) => e.toJSON())]).map((x) => [x.content, x.title, x.description].filter((t) => typeof t === 'string').join('\n')).join('\n') + (p.content || '');
+const buttonsOf = (p) => all(json(p.components || [])).filter((x) => x.type === 2);
+
+let sent; let cards; let failSend;
+function world() {
+  sent = []; cards = new Map(); failSend = false;
+  let n = 0;
+  const channel = (cid) => ({
+    id: cid,
+    send: async (p) => { if (failSend) throw new Error('Missing Access'); const m = { id: `9${++n}`, channelId: cid, payload: p }; sent.push(m); return m; },
+    messages: { edit: async (mid, p) => { json(p.components || []); cards.set(mid, p); } },
+  });
+  const channels = { fetch: async (cid) => channel(cid) };
+  const users = { fetch: async (uid) => ({ id: uid, bot: false, send: async (p) => { const m = { id: `8${++n}`, channelId: `dm${uid}`, payload: p }; sent.push(m); return m; } }) };
+  const client = { channels, users };
+  const guild = { id: '1', client, channels, members: { cache: new Collection(), fetch: async () => new Collection() } };
+  return { client, guild };
+}
+let w;
+/** Click, pick or submit. `from`: 'card' (public) or 'panel' (private). */
+async function act(user, customId, { fields, values, roles, from = 'card', users, admin } = {}) {
+  const out = { replies: [], updates: [], edits: [], follow: [], modal: null };
+  const i = {
+    customId, values, user: { ...user, bot: false }, member: { displayName: user.username }, client: w.client, guild: w.guild, guildId: '1', channelId: '55',
+    users, memberPermissions: { has: () => !!admin },
+    message: customId === 'ntp|open' ? null : { flags: new MessageFlagsBitField(from === 'panel' ? MessageFlags.Ephemeral : 0) },
+    fields: fields && {
+      fields: new Map(Object.entries(fields)),
+      getTextInputValue: (k) => { assert.ok(k in fields, `no field ${k}`); return fields[k]; },
+      getStringSelectValues: (k) => fields[k],
+      getSelectedRoles: () => (roles ? new Map(roles.map((r) => [r, {}])) : null),
+    },
+    showModal: async (m) => { out.modal = m.toJSON(); assert.ok(out.modal.components.length <= 5); },
+    reply: async (p) => { json(p.components || []); out.replies.push(p); },
+    update: async (p) => { assert.equal(from, 'panel'); json(p.components || []); out.updates.push(p); },
+    deferUpdate: async () => {}, deferReply: async () => {},
+    editReply: async (p) => { json(p.components || []); out.edits.push(p); },
+    followUp: async (p) => { out.follow.push(p); },
+    fetchReply: async () => ({ id: '700' }),
+  };
+  await nitip.handleNitipInteraction(i);
+  return out;
+}
+async function open(places, extra = {}) {
+  const o = await act(OWNER, 'ntp|open', { fields: { places, other: '', deadline: '', ...extra }, roles: extra.roles });
+  const s = Object.values(N.readDB().sessions).at(-1);
+  return { o, s, sid: s.id };
+}
+const order = (user, sid, idx, fields, target = '', from = 'card') => act(user, `ntp|order|${sid}|${idx}|${target}`, { fields: { text: '', ...fields }, from });
+
+beforeEach(() => {
+  for (const f of ['nitip.json', 'invoices.json', 'gif.json']) fs.rmSync(path.join(dir, f), { force: true });
+  fs.writeFileSync(process.env.FOOD_MENU_PATH, JSON.stringify(MENUS));
+  w = world();
+});
+
+test('from opening to a bill', async () => {
+  const { o, sid } = await open(['Ayam'], { roles: ['77'] });
+  assert.deepEqual(o.replies[0].allowedMentions, { roles: ['77'] });
+  assert.match(textOf(o.replies[0]), /Belum ada yang pesen/);
+
+  const form = await act(ANI, `ntp|form|${sid}|0`);
+  assert.deepEqual(form.modal.components.map((c) => c.label), ['Menu', 'Sambel', 'Catatan']);
+
+  const a = await order(ANI, sid, 0, { m0: ['Paha'], o0: ['Pisah'], text: 'yang gede' });
+  assert.match(textOf(a.replies[0]), /Paha \\\(Pisah, yang gede\\\)/);
+  await order(BUDI, sid, 0, { m0: ['Paha'], o0: ['Pisah'], text: 'yang gede' });
+  await order(BUDI, sid, 0, { m0: [], o0: [], text: 'es teh 5k' });
+  await order(OWNER, sid, 0, { m0: ['Dada'], o0: [] });
+  const card = textOf(cards.get('700'));
+  assert.match(card, /3 orang, Rp 51\.000/);
+  assert.match(card, new RegExp(`<@${BUDI.id}> \\*\\*20k\\*\\*`));
+  assert.match(N.shoppingText(N.getSession(sid)), /^Ayam\n2x Paha \(Pisah, yang gede\)/);
+
+  await act(OWNER, `ntp|close|${sid}`, { from: 'panel' });
+  assert.match((await order(ANI, sid, 0, { m0: ['Dada'], o0: [] })).replies[0].content, /udah ditutup/);
+
+  const bill = await act(OWNER, `ntp|billform|${sid}`, { from: 'panel' });
+  const people = bill.modal.components[1].component.value;
+  assert.match(people, /^ani 15k Paha \(Pisah, yang gede\)\nbudi 20k/);
+  const done = await act(OWNER, `ntp|bill|${sid}`, { from: 'panel', fields: { title: 'Ayam', people: people.replace('ani 15k', 'ani 17k'), extra: '10k' } });
+  assert.match(textOf(done.edits[0]), /Tagihannya jadi/);
+
+  const [inv] = Object.values(invoiceDb.readDB().invoices);
+  assert.deepEqual(inv.participants.map((p) => [p.userId, p.amount, p.paid]), [[ANI.id, 20334, false], [BUDI.id, 23333, false], [OWNER.id, 19333, true]]);
+  assert.equal(inv.totalAmount, 17000 + 20000 + 16000 + 10000);
+  assert.ok(inv.messageId);
+  assert.match(textOf(cards.get('700')), /Udah jadi tagihan/);
+
+  // A second submit must not bill everyone twice.
+  const twice = await act(OWNER, `ntp|bill|${sid}`, { from: 'panel', fields: { title: 'Ayam', people, extra: '' } });
+  assert.match(twice.follow[0].content, /udah jadi tagihan/);
+  assert.equal(Object.keys(invoiceDb.readDB().invoices).length, 1);
+});
+
+test('a failed bill leaves nothing behind and keeps what was typed', async () => {
+  const { sid } = await open(['Ayam']);
+  await order(ANI, sid, 0, { m0: ['Paha'], o0: [] });
+  failSend = true;
+  const r = await act(OWNER, `ntp|bill|${sid}`, { from: 'panel', fields: { title: 'X', people: 'ani 19k Paha', extra: '' } });
+  assert.match(r.follow[0].content, /belum ada yang ketagih/);
+  assert.equal(Object.keys(invoiceDb.readDB().invoices).length, 0);
+  assert.equal(N.getSession(sid).status, 'closed');
+  const again = await act(OWNER, `ntp|billform|${sid}`, { from: 'panel' });
+  assert.equal(again.modal.components[1].component.value, 'ani 19k Paha');
+});
+
+test('missing price has to be filled in before billing', async () => {
+  const { sid } = await open([], { other: 'Warteg' });
+  const form = await act(ANI, `ntp|form|${sid}|0`);
+  assert.deepEqual(form.modal.components.map((c) => c.label), ['Mau pesen apa?']);
+  await order(ANI, sid, 0, { text: 'nasi 2 sama ayam\nes teh 5k' });
+  assert.match(textOf(cards.get('700')), /harga nyusul/);
+  const people = (await act(OWNER, `ntp|billform|${sid}`)).modal.components[1].component.value;
+  assert.equal(people, 'ani ? nasi 2 sama ayam + es teh');
+  const r = await act(OWNER, `ntp|bill|${sid}`, { fields: { title: 'W', people, extra: '' } });
+  assert.match(r.replies[0].content, /belum ada harganya/);
+  assert.equal(Object.keys(invoiceDb.readDB().invoices).length, 0);
+});
+
+test('repeat the last order at the new price, once', async () => {
+  const first = await open(['Ayam', 'Kopi']);
+  assert.match((await act(ANI, `ntp|again|${first.sid}`)).replies[0].content, /Belum ada pesenan lama/);
+  await order(ANI, first.sid, 0, { m0: ['Paha'], o0: ['Campur'] });
+  await order(ANI, first.sid, 1, { m0: ['Latte'] });
+  fs.writeFileSync(process.env.FOOD_MENU_PATH, JSON.stringify({ ...MENUS, Ayam: { ...MENUS.Ayam, items: [{ name: 'Paha', price: 17000 }] } }));
+  await new Promise((r) => setTimeout(r, 2));
+  const { sid } = await open(['Ayam']);
+  await act(ANI, `ntp|again|${sid}`);
+  await act(ANI, `ntp|again|${sid}`);
+  const [o] = N.people(N.getSession(sid));
+  assert.deepEqual(o.lines.map((l) => [l.name, l.price, l.qty, l.opts]), [['Paha', 17000, 1, ['Campur']]]);
+});
+
+test('only the opener changes other people and settings', async () => {
+  const { sid } = await open(['Ayam']);
+  await order(ANI, sid, 0, { m0: ['Paha'], o0: [] });
+  for (const a of ['close', 'cancel', 'people', 'billform', 'setupform']) {
+    assert.match((await act(BUDI, `ntp|${a}|${sid}`)).replies[0].content, /cuma buat/);
+  }
+  // "Atur" shows anyone else their own order, and "Pesen" does too once they have one.
+  const own = await act(BUDI, `ntp|manage|${sid}`);
+  assert.match(textOf(own.replies[0]), /Pesenan lo/);
+  assert.deepEqual(buttonsOf(own.replies[0]).map((b) => b.label), ['Pesen']);
+  assert.match(textOf((await act(ANI, `ntp|form|${sid}|0`)).replies[0]), /Pesenan lo[^]*Paha/);
+  assert.ok((await act(ANI, `ntp|form|${sid}|0`, { from: 'panel' })).modal);
+  assert.match((await order(BUDI, sid, 0, { m0: ['Dada'], o0: [] }, ANI.id)).replies[0].content, /Cuma yang buka/);
+  assert.match((await act(BUDI, `ntp|rm|${sid}|${ANI.id}`, { values: ['0~Paha'], from: 'panel' })).replies[0].content, /Cuma yang buka/);
+  assert.match((await act(BUDI, 'ntp|menusave', { fields: { name: 'Ayam', body: 'Paha 1k' } })).replies[0].content, /admin/);
+  assert.equal(N.getMenu('Ayam').items[0].price, 15000);
+});
+
+test('order for someone without Discord, and remove one of two', async () => {
+  const { sid } = await open(['Ayam']);
+  await act(OWNER, `ntp|guest|${sid}`, { fields: { name: 'Pak Joko' }, from: 'panel' });
+  await order(OWNER, sid, 0, { m0: ['Paha'], o0: [] }, 'g1', 'panel');
+  const two = await order(OWNER, sid, 0, { m0: ['Paha'], o0: [] }, 'g1', 'panel');
+  assert.match(textOf(two.updates[0]), /30k.*2x Paha/);
+  await act(OWNER, `ntp|rm|${sid}|g1`, { values: ['0~Paha'], from: 'panel' });
+  const s = N.getSession(sid);
+  assert.equal(N.total(s), 15000);
+  const r = N.parseBill(N.billText(N.billNames(s)), N.billNames(s), '', OWNER.id);
+  assert.deepEqual(r.participants, [{ userId: null, username: 'Pak Joko', amount: 15000, notes: 'Paha', paid: false }]);
+});
+
+test('dropping a place pings the people who ordered there', async () => {
+  const { sid } = await open(['Ayam']);
+  await order(ANI, sid, 0, { m0: ['Paha'], o0: [] });
+  await act(OWNER, `ntp|setup|${sid}`, { fields: { places: ['Kopi'], other: '', deadline: '' }, from: 'panel' });
+  assert.deepEqual(sent.at(-1).payload.allowedMentions, { users: [ANI.id] });
+  assert.match(sent.at(-1).payload.content, /Ayam gak jadi.*Kopi/);
+  assert.equal(N.people(N.getSession(sid)).length, 0);
+  assert.match((await act(ANI, `ntp|form|${sid}|0`)).replies[0].content, /gak jadi/);
+  assert.ok((await act(ANI, `ntp|form|${sid}|1`)).modal);
+  await act(OWNER, `ntp|setup|${sid}`, { fields: { places: ['Ayam', 'Kopi'], other: '', deadline: '' }, from: 'panel' });
+  assert.equal(N.people(N.getSession(sid)).length, 1);
+});
+
+test('deadline closes it and tells the opener once', async () => {
+  const { sid } = await open(['Ayam']);
+  N.updateSession(sid, (s) => { s.deadline = Date.now() - 1; return {}; });
+  await nitip.tick(w.client);
+  await nitip.tick(w.client);
+  assert.equal(sent.length, 1);
+  assert.equal(N.getSession(sid).status, 'closed');
+  await act(OWNER, `ntp|reopen|${sid}`, { from: 'panel' });
+  await nitip.tick(w.client);
+  assert.equal(N.getSession(sid).status, 'open');
+});
+
+test('many people at once: nobody is lost and the card shows everyone', async () => {
+  const { sid } = await open(['Ayam', 'Kopi']);
+  const crowd = Array.from({ length: 30 }, (_, i) => ({ id: `2000000000000000${10 + i}`, username: `orang${i}` }));
+  await Promise.all(crowd.map((u) => order(u, sid, 0, { m0: ['Paha'], o0: ['Pisah'], text: 'x'.repeat(90) })));
+  assert.equal(N.people(N.getSession(sid)).length, 30);
+  const card = textOf(cards.get('700'));
+  assert.match(card, /30 orang, Rp 450\.000/);
+  assert.ok(card.length < 4000, `card is ${card.length}`);
+});
+
+test('big menus fit in one form', async () => {
+  const { sid } = await open(['Besar']);
+  const { modal } = await act(ANI, `ntp|form|${sid}|0`);
+  assert.deepEqual(modal.components.map((c) => c.label), ['Teh', 'Es', 'Gula', 'Es', 'Catatan']);
+  assert.equal(modal.components.slice(0, 2).reduce((t, c) => t + c.component.options.length, 0), 40);
+});
+
+test('menu text round trip and refusals', () => {
+  for (const m of Object.values(MENUS)) {
+    const back = N.textToMenu(N.menuToText(m));
+    assert.deepEqual(back.menu.items, m.items);
+    assert.deepEqual(back.menu.options.map((o) => o.choices), m.options.map((o) => o.choices));
+  }
+  assert.match(N.textToMenu('Nasi').error, /gak kebaca/);
+  assert.match(N.textToMenu('Nasi 5k\nnasi 6k').error, /dobel/);
+});
+
+test('hostile text cannot ping or break the card', async () => {
+  const { sid } = await open([], { other: 'Warteg @everyone' });
+  await order(ANI, sid, 0, { text: '```@everyone <@&77> **x** 5k' });
+  const card = cards.get('700');
+  assert.deepEqual(card.allowedMentions, { parse: [] });
+  assert.doesNotMatch(textOf(card), /@everyone|<@&77>|```/);
+  assert.doesNotMatch(N.shoppingText(N.getSession(sid)), /`/);
+});
+
+test('prices and deadlines as people type them', () => {
+  assert.deepEqual(N.splitPrice('es teh 5k'), { name: 'es teh', price: 5000 });
+  assert.deepEqual(N.splitPrice('ayam Rp 12.500'), { name: 'ayam', price: 12500 });
+  assert.deepEqual(N.splitPrice('nasi 2'), { name: 'nasi 2', price: null });
+  const now = Date.UTC(2026, 11, 23, 3, 0); // 10:00 WIB
+  assert.equal(N.wibTime(N.parseDeadline('11.45', now)), '11:45');
+  assert.equal(N.wibTime(N.parseDeadline('12', now)), '12:00');
+  assert.equal(N.parseDeadline('09:00', now), null);
+  assert.equal(N.parseDeadline('siang', now), null);
+});

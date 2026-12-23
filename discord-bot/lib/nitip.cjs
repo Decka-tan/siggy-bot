@@ -1,0 +1,476 @@
+/**
+ * NITIP: group food orders. State, menus and sums; no Discord calls in here.
+ *
+ * data/nitip.json       { sessions: { <id>: session }, history: { <userId>: { <place>: lines } }, roles: { <guildId>: [ids] } }
+ * data/food-menus.json  { "<Place>": { items: [{ name, price, category? }], options: [{ name, choices }] } }
+ *
+ * session: { id, guildId, channelId, messageId, creator: { id, username }, status, deadline, invoiceId,
+ *            places: [{ name, off? }], orders: [{ key, userId, name, lines }], createdAt }
+ *   status: open | closed | cancelled | billed
+ *   A place that is dropped gets `off` instead of being removed: button ids point at its index, and
+ *   turning it back on brings its orders back.
+ * line: { place, name, price (null = not known yet), qty, opts: [..], note }
+ *
+ * Everything is written to disk on each change, so a restart loses nothing.
+ */
+const fs = require('fs');
+const path = require('path');
+const { withFileLock, writeFileAtomic } = require('../utils/file-lock.cjs');
+const { parseAmount } = require('../utils/amount-parse.cjs');
+
+const DATA = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+const dbFile = () => process.env.NITIP_DB_PATH || path.join(DATA, 'nitip.json');
+const menuFile = () => process.env.FOOD_MENU_PATH || path.join(DATA, 'food-menus.json');
+
+const SELECT_MAX = 25;      // Discord: options per select
+const MAX_PLACES = 5;       // one button each on the card
+const KEEP_MS = 60 * 24 * 3600e3;
+const MIN_PRICE = 500;      // "nasi 2" is a count, not two rupiah
+
+// ---------- files ----------
+function readJson(file, empty) {
+  if (!fs.existsSync(file)) return empty;
+  // A damaged file must throw: treating it as empty would overwrite every order on the next save.
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+function writeJson(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  writeFileAtomic(file, JSON.stringify(data, null, 2));
+}
+const readDB = () => ({ sessions: {}, history: {}, roles: {}, ...readJson(dbFile(), {}) });
+
+/** Read, change and save in one locked step. Returns what the mutator returns. */
+function update(mutator) {
+  fs.mkdirSync(path.dirname(dbFile()), { recursive: true });
+  return withFileLock(dbFile(), () => {
+    const db = readDB();
+    const out = mutator(db);
+    writeJson(dbFile(), db);
+    return out;
+  });
+}
+const getSession = (id) => readDB().sessions[id] || null;
+
+/** Change one session. `fn` may return { error } to refuse; nothing is saved then. */
+function updateSession(id, fn) {
+  return withFileLock(dbFile(), () => {
+    const db = readDB();
+    const s = db.sessions[id];
+    if (!s) return { error: 'Nitip ini udah gak ada.' };
+    const out = fn(s, db) || {};
+    if (!out.error) writeJson(dbFile(), db);
+    return { ...out, session: s };
+  });
+}
+
+// ---------- menus ----------
+const readMenus = () => readJson(menuFile(), {});
+const getMenu = (place) => readMenus()[place] || null;
+
+/** Places with a menu, the most used first. */
+function placeNames() {
+  const uses = {};
+  for (const s of Object.values(readDB().sessions)) for (const p of s.places) uses[p.name] = (uses[p.name] || 0) + 1;
+  return Object.keys(readMenus()).sort((a, b) => (uses[b] || 0) - (uses[a] || 0) || a.localeCompare(b));
+}
+
+/**
+ * Split a menu over the selects a form has room for, keeping categories together.
+ * Returns [{ label, items }], each at most 25 items.
+ */
+function menuGroups(menu, slots) {
+  const items = menu?.items || [];
+  if (!items.length) return [];
+  if (items.length <= SELECT_MAX) return [{ label: 'Menu', items }];
+
+  const byCat = new Map();
+  for (const it of items) {
+    const c = it.category || 'Lainnya';
+    if (!byCat.has(c)) byCat.set(c, []);
+    byCat.get(c).push(it);
+  }
+  const groups = [];
+  for (const [cat, list] of byCat) {
+    for (let i = 0; i < list.length; i += SELECT_MAX) {
+      const part = list.slice(i, i + SELECT_MAX);
+      const last = groups[groups.length - 1];
+      if (last && last.items.length + part.length <= SELECT_MAX) { last.items.push(...part); last.cats.push(cat); }
+      else groups.push({ cats: [cat], items: [...part] });
+    }
+  }
+  if (groups.length <= slots) return groups.map((g) => ({ label: cut([...new Set(g.cats)].join(', '), 45), items: g.items }));
+  // Categories don't pack into the room there is: fall back to plain slices.
+  const out = [];
+  for (let i = 0; i < items.length && out.length < slots; i += SELECT_MAX) {
+    out.push({ label: `Menu bagian ${out.length + 1}`, items: items.slice(i, i + SELECT_MAX) });
+  }
+  return out;
+}
+
+/** The whole menu as text, one item per line, so it can be edited in one box. */
+function menuToText(menu) {
+  const out = [];
+  let cat = null;
+  for (const it of menu?.items || []) {
+    if ((it.category || null) !== cat) { cat = it.category || null; out.push(`# ${cat || 'Lainnya'}`); }
+    out.push(`${it.name} ${short(it.price)}`);
+  }
+  for (const o of menu?.options || []) out.push(`? ${o.name}: ${o.choices.join(', ')}`);
+  return out.join('\n');
+}
+
+/** Returns { menu } or { error } naming every line that can't be read. */
+function textToMenu(text) {
+  const items = [];
+  const options = [];
+  const bad = [];
+  let category = null;
+  for (const line of String(text || '').split('\n').map((l) => l.trim()).filter(Boolean)) {
+    if (line.startsWith('#')) { category = cut(clean(line.slice(1)), 40) || null; continue; }
+    if (line.startsWith('?')) {
+      const m = /^\?\s*([^:]+):\s*(.+)$/.exec(line);
+      const choices = m ? [...new Set(m[2].split(',').map((c) => cut(clean(c), 60)).filter(Boolean))] : [];
+      if (choices.length < 2 || choices.length > SELECT_MAX) bad.push(line);
+      else options.push({ name: cut(clean(m[1]), 45), required: false, choices });
+      continue;
+    }
+    const { name, price } = splitPrice(line);
+    if (!name || !price) { bad.push(line); continue; }
+    if (items.some((i) => i.name.toLowerCase() === name.toLowerCase())) { bad.push(`${line} (dobel)`); continue; }
+    items.push({ name, price, ...(category && category !== 'Lainnya' ? { category } : {}) });
+  }
+  if (bad.length) return { error: `Baris ini gak kebaca:\n${bad.slice(0, 10).map((l) => `• ${cut(l, 80)}`).join('\n')}` };
+  if (!items.length) return { error: 'Menunya masih kosong.' };
+  if (options.length > 3) return { error: 'Pilihan (baris `?`) maksimal 3.' };
+  const room = (4 - options.length) * SELECT_MAX;
+  if (items.length > room) return { error: `Kebanyakan: ${items.length} menu, muatnya ${room}.` };
+  return { menu: { items, options } };
+}
+
+function saveMenu(place, menu) {
+  fs.mkdirSync(path.dirname(menuFile()), { recursive: true });
+  withFileLock(menuFile(), () => { const all = readMenus(); all[place] = menu; writeJson(menuFile(), all); });
+}
+
+// ---------- text ----------
+const cut = (s, n) => (String(s).length > n ? `${String(s).slice(0, n - 1)}…` : String(s));
+/** One line, no characters that would break a code block or turn into a ping. */
+const clean = (s) => String(s || '').replace(/[`\r\n\t]+/g, ' ').replace(/@/g, '').replace(/<[#&:!]?[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+const rp = (n) => `Rp ${(Number(n) || 0).toLocaleString('id-ID')}`;
+/** 15000 -> 15k, 12500 -> 12,5k, 15112 -> 15.112. parseAmount reads all of them back. */
+const short = (n) => (n % 100 === 0 ? `${String(n / 1000).replace('.', ',')}k` : Number(n).toLocaleString('id-ID'));
+
+/** "es teh manis 5k" -> { name: 'es teh manis', price: 5000 }; no price -> null. */
+function splitPrice(text) {
+  const t = clean(text);
+  const m = /^(.*?\S)\s+((?:rp\.?\s*)?\d[\d.,]*\s*(?:k|rb|ribu)?)$/i.exec(t);
+  const price = m ? parseAmount(m[2]) : null;
+  if (!price || price < MIN_PRICE) return { name: cut(t, 80), price: null };
+  return { name: cut(m[1], 80), price };
+}
+
+/** "11:45", "11.45", "1145", "12" (WIB, today) -> epoch ms. null = unreadable or already past. */
+function parseDeadline(raw, now = Date.now()) {
+  const m = /^(\d{1,2})(?:[:.]?(\d{2}))?$/.exec(String(raw || '').trim());
+  if (!m || Number(m[1]) > 23 || Number(m[2] || 0) > 59) return null;
+  const wib = new Date(now + 7 * 3600e3);
+  const at = Date.UTC(wib.getUTCFullYear(), wib.getUTCMonth(), wib.getUTCDate(), Number(m[1]) - 7, Number(m[2] || 0));
+  return at > now ? at : null;
+}
+const wibDate = (ms) => new Date(ms + 7 * 3600e3).toISOString().slice(0, 10);
+const wibTime = (ms) => new Date(ms + 7 * 3600e3).toISOString().slice(11, 16);
+
+// ---------- sessions ----------
+function createSession({ guildId, channelId, creator, places, deadline = null, roles = [] }, now = Date.now()) {
+  const id = now.toString(36) + Math.random().toString(36).slice(2, 5);
+  return update((db) => {
+    for (const [k, s] of Object.entries(db.sessions)) if (now - s.createdAt > KEEP_MS) delete db.sessions[k];
+    db.roles[guildId] = roles;
+    db.sessions[id] = {
+      id, guildId, channelId, messageId: null, creator, status: 'open', deadline, invoiceId: null, roles,
+      places: places.map((name) => ({ name })), orders: [], createdAt: now,
+    };
+    return db.sessions[id];
+  });
+}
+
+const activePlaces = (s) => s.places.map((p, index) => ({ ...p, index })).filter((p) => !p.off);
+const isActive = (s, place) => s.places.some((p) => p.name === place && !p.off);
+const linesOf = (s, order) => order.lines.filter((l) => isActive(s, l.place));
+/** People with at least one line at a place that is still on. */
+const people = (s) => s.orders.map((o) => ({ ...o, lines: linesOf(s, o) })).filter((o) => o.lines.length);
+const findOrder = (s, key) => s.orders.find((o) => o.key === key) || null;
+
+const sum = (lines) => lines.reduce((t, l) => t + (l.price || 0) * l.qty, 0);
+const unpriced = (lines) => lines.some((l) => l.price == null);
+const total = (s) => people(s).reduce((t, o) => t + sum(o.lines), 0);
+
+const sameLine = (a, b) => a.place === b.place && a.name.toLowerCase() === b.name.toLowerCase()
+  && a.price === b.price && a.note === b.note && a.opts.join('|') === b.opts.join('|');
+
+function lineText(l) {
+  const extra = [...l.opts, l.note].filter(Boolean).join(', ');
+  return `${l.qty > 1 ? `${l.qty}x ` : ''}${l.name}${extra ? ` (${extra})` : ''}`;
+}
+
+/** Who may change an order: the person while it's open, the opener at any time before billing. */
+function mayEdit(s, userId, key) {
+  if (s.status === 'billed') return 'Nitip ini udah jadi tagihan.';
+  if (s.status === 'cancelled') return 'Nitip ini dibatalin.';
+  if (userId === s.creator.id) return null;
+  if (key !== userId) return 'Cuma yang buka nitip yang bisa ngubah pesenan orang.';
+  if (s.status !== 'open') return `Nitipnya udah ditutup. Kalau mau nyusul, bilang ke <@${s.creator.id}>.`;
+  return null;
+}
+
+/**
+ * Lines from one submitted form. Picked menu items get the options and the text as a note;
+ * with nothing picked, each line of the text is an order by itself ("es teh 5k").
+ */
+function linesFromForm({ place, picked = [], opts = [], text = '' }) {
+  const menu = getMenu(place);
+  const items = picked.map((name) => menu?.items.find((i) => i.name === name)).filter(Boolean);
+  if (items.length) {
+    const note = cut(clean(text), 100);
+    return items.map((i) => ({ place, name: i.name, price: i.price, qty: 1, opts, note }));
+  }
+  return String(text).split('\n').map((t) => splitPrice(t)).filter((t) => t.name)
+    .slice(0, 10).map((t) => {
+      // Typing the name of something on the menu still gets the menu's price.
+      const known = t.price == null && menu?.items.find((i) => i.name.toLowerCase() === t.name.toLowerCase());
+      return { place, name: known ? known.name : t.name, price: known ? known.price : t.price, qty: 1, opts, note: '' };
+    });
+}
+
+function mergeInto(order, lines) {
+  for (const l of lines) {
+    const same = order.lines.find((x) => sameLine(x, l));
+    if (same) same.qty += l.qty;
+    else order.lines.push({ ...l });
+  }
+}
+
+function remember(db, s, order) {
+  if (!order.userId) return;
+  const mine = (db.history[order.userId] ||= {});
+  for (const p of s.places) {
+    const lines = order.lines.filter((l) => l.place === p.name);
+    if (lines.length) mine[p.name] = lines;
+  }
+}
+
+/** who: { key, userId, name } */
+function addLines(id, actorId, who, lines) {
+  return updateSession(id, (s, db) => {
+    const no = mayEdit(s, actorId, who.key);
+    if (no) return { error: no };
+    if (!lines.length) return { error: 'Belum ada yang dipilih.' };
+    if (lines.some((l) => !isActive(s, l.place))) return { error: 'Tempat itu udah gak jadi. Pilih tempat lain.' };
+    let order = findOrder(s, who.key);
+    if (!order) s.orders.push((order = { ...who, lines: [] }));
+    if (order.lines.length + lines.length > SELECT_MAX) return { error: 'Kebanyakan, maksimal 25 macam.' };
+    mergeInto(order, lines);
+    remember(db, s, order);
+    return { order };
+  });
+}
+
+function removeLine(id, actorId, key, index, expectName) {
+  return updateSession(id, (s) => {
+    const no = mayEdit(s, actorId, key);
+    if (no) return { error: no };
+    const order = findOrder(s, key);
+    const line = order?.lines[index];
+    if (!line || line.name !== expectName) return { error: 'Pesenannya udah berubah, coba lagi.' };
+    if (line.qty > 1) line.qty -= 1;
+    else order.lines.splice(index, 1);
+    return { order };
+  });
+}
+
+/** Same as last time, at today's prices. Never doubles an order that is already there. */
+function repeatLast(id, who) {
+  return updateSession(id, (s, db) => {
+    const no = mayEdit(s, who.userId, who.key);
+    if (no) return { error: no };
+    const had = findOrder(s, who.key);
+    if (had && linesOf(s, had).length) return { already: true, order: had };
+    const lines = [];
+    for (const p of activePlaces(s)) {
+      const menu = getMenu(p.name);
+      for (const l of db.history[who.userId]?.[p.name] || []) {
+        const now = menu?.items.find((i) => i.name === l.name);
+        lines.push({ ...l, price: now ? now.price : l.price });
+      }
+    }
+    if (!lines.length) return { error: 'Belum ada pesenan lama lo di tempat ini. Klik **Pesen** dulu, besok-besok tinggal klik ini.' };
+    let order = had;
+    if (!order) s.orders.push((order = { ...who, lines: [] }));
+    mergeInto(order, lines);
+    return { order };
+  });
+}
+
+/** A person without Discord. The same name twice is the same person. */
+function guestKey(id, actorId, rawName) {
+  const name = cut(clean(rawName), 32);
+  return updateSession(id, (s) => {
+    if (actorId !== s.creator.id) return { error: 'Cuma yang buka nitip yang bisa.' };
+    if (!name) return { error: 'Namanya kosong.' };
+    const had = s.orders.find((o) => !o.userId && o.name.toLowerCase() === name.toLowerCase());
+    if (had) return { key: had.key };
+    const key = `g${s.orders.filter((o) => !o.userId).length + 1}`;
+    s.orders.push({ key, userId: null, name, lines: [] });
+    return { key };
+  });
+}
+
+function ensurePerson(id, actorId, who) {
+  return updateSession(id, (s) => {
+    const no = mayEdit(s, actorId, who.key);
+    if (no) return { error: no };
+    if (!findOrder(s, who.key)) s.orders.push({ ...who, lines: [] });
+    return {};
+  });
+}
+
+function setStatus(id, actorId, status) {
+  return updateSession(id, (s) => {
+    if (actorId !== s.creator.id) return { error: 'Cuma yang buka nitip yang bisa.' };
+    if (s.status === 'billed') return { error: 'Nitip ini udah jadi tagihan.' };
+    s.status = status;
+    // Reopening after the deadline would close again within a minute.
+    if (status === 'open' && s.deadline && s.deadline <= Date.now()) s.deadline = null;
+    return {};
+  });
+}
+
+/** Set which places are on, and the deadline. Returns the people whose order was dropped with a place. */
+function setPlaces(id, actorId, names, deadline) {
+  return updateSession(id, (s) => {
+    if (actorId !== s.creator.id) return { error: 'Cuma yang buka nitip yang bisa.' };
+    if (s.status === 'billed') return { error: 'Nitip ini udah jadi tagihan.' };
+    if (!names.length) return { error: 'Pilih minimal satu tempat.' };
+    if (names.length > MAX_PLACES) return { error: `Maksimal ${MAX_PLACES} tempat sekaligus.` };
+    const dropped = activePlaces(s).map((p) => p.name).filter((n) => !names.includes(n));
+    const affected = s.orders.filter((o) => o.lines.some((l) => dropped.includes(l.place)));
+    for (const p of s.places) { if (names.includes(p.name)) delete p.off; else p.off = true; }
+    for (const n of names) if (!s.places.some((p) => p.name === n)) s.places.push({ name: n });
+    s.deadline = deadline;
+    return { dropped, affected };
+  });
+}
+
+/** Close everything whose deadline passed. Returns the sessions just closed. */
+function closeDue(now = Date.now()) {
+  const due = Object.values(readDB().sessions).filter((s) => s.status === 'open' && s.deadline && s.deadline <= now);
+  if (!due.length) return [];
+  return update((db) => due.map((d) => db.sessions[d.id])
+    .filter((s) => s && s.status === 'open' && s.deadline && s.deadline <= now)
+    .map((s) => { s.status = 'closed'; return s; }));
+}
+
+// ---------- shopping list ----------
+/** [{ place, rows: [{ qty, text }], total }]: identical items added up across people. */
+function shoppingList(s) {
+  return activePlaces(s).map((p) => {
+    const rows = new Map();
+    let sub = 0;
+    for (const o of people(s)) for (const l of o.lines.filter((x) => x.place === p.name)) {
+      const text = lineText({ ...l, qty: 1 });
+      const k = text.toLowerCase();
+      if (!rows.has(k)) rows.set(k, { qty: 0, text });
+      rows.get(k).qty += l.qty;
+      sub += (l.price || 0) * l.qty;
+    }
+    return { place: p.name, rows: [...rows.values()].sort((a, b) => b.qty - a.qty || a.text.localeCompare(b.text)), total: sub };
+  }).filter((p) => p.rows.length);
+}
+
+const shoppingText = (s) => shoppingList(s)
+  .map((p) => `${p.place}\n${p.rows.map((r) => `${r.qty}x ${r.text}`).join('\n')}`).join('\n\n');
+
+// ---------- billing ----------
+/** One name per person for the bill form; two people with the same name get a number. */
+function billNames(s, nameOf = (o) => o.name) {
+  const seen = new Set();
+  return people(s).map((o) => {
+    const base = cut(clean(nameOf(o)) || 'orang', 32);
+    let name = base;
+    for (let i = 2; seen.has(name.toLowerCase()); i++) name = `${base}#${i}`;
+    seen.add(name.toLowerCase());
+    return { key: o.key, userId: o.userId, name, lines: o.lines };
+  });
+}
+
+/** "Nay 15k Paha atas (Dipisah)" per person; ? where a price is still missing. */
+const billText = (names) => names
+  .map((p) => `${p.name} ${unpriced(p.lines) ? '?' : short(sum(p.lines))} ${p.lines.map(lineText).join(' + ')}`).join('\n');
+
+/**
+ * Read the edited bill back. `extra` (delivery, parking) is split evenly to the rupiah.
+ * Returns { participants } or { error }.
+ */
+function parseBill(text, names, extraRaw, creatorId) {
+  const known = [...names].sort((a, b) => b.name.length - a.name.length);
+  const bad = [];
+  const out = [];
+  for (const line of String(text || '').split('\n').map((l) => l.trim()).filter(Boolean)) {
+    const hit = known.find((p) => line.toLowerCase().startsWith(`${p.name.toLowerCase()} `));
+    const rest = hit ? line.slice(hit.name.length).trim() : null;
+    const m = hit
+      ? /^()((?:rp\.?\s*)?\d[\d.,]*\s*(?:k|rb|ribu)?)(?=\s|$)\s*(.*)$/i.exec(rest)
+      : /^(.+?)\s+((?:rp\.?\s*)?\d[\d.,]*\s*(?:k|rb|ribu)?)(?=\s|$)\s*(.*)$/i.exec(line);
+    const amount = m ? parseAmount(m[2]) : null;
+    if (!amount || amount < MIN_PRICE) { bad.push(line); continue; }
+    const mention = !hit && /^<@!?(\d+)>$/.exec(m[1].trim());
+    const name = hit ? hit.name : clean(mention ? mention[1] : m[1]);
+    const userId = hit ? hit.userId : (mention ? mention[1] : null);
+    const same = out.find((p) => (userId ? p.userId === userId : !p.userId && p.username.toLowerCase() === name.toLowerCase()));
+    const notes = clean(m[3]);
+    if (same) { same.amount += amount; same.notes = [same.notes, notes].filter(Boolean).join(' + '); }
+    else out.push({ userId, username: name, amount, notes, paid: false });
+  }
+  if (bad.length) {
+    return { error: `Baris ini belum ada harganya atau gak kebaca:\n${bad.slice(0, 10).map((l) => `• ${cut(clean(l), 90)}`).join('\n')}` };
+  }
+  if (!out.length) return { error: 'Gak ada orangnya.' };
+
+  const extraText = String(extraRaw || '').trim();
+  if (extraText && extraText !== '0') {
+    const extra = parseAmount(extraText);
+    if (!extra) return { error: `Ongkir "${cut(clean(extraText), 20)}" gak kebaca. Contoh: 10k` };
+    const each = Math.floor(extra / out.length);
+    let left = extra - each * out.length;
+    for (const p of out) {
+      const share = each + (left-- > 0 ? 1 : 0);
+      p.amount += share;
+      p.notes = [p.notes, `ongkir ${short(share)}`].filter(Boolean).join(' + ');
+    }
+  }
+  // Whoever paid at the counter doesn't owe themself.
+  for (const p of out) if (p.userId && p.userId === creatorId) p.paid = true;
+  return { participants: out };
+}
+
+/** Claim the session for billing, so two quick clicks can't create two bills. */
+function claimBilling(id, actorId, invoiceGone) {
+  return updateSession(id, (s) => {
+    if (actorId !== s.creator.id) return { error: 'Cuma yang buka nitip yang bisa.' };
+    if (s.status === 'billed' && !(s.invoiceId && invoiceGone(s.invoiceId))) return { error: 'Nitip ini udah jadi tagihan.' };
+    s.status = 'billed';
+    s.invoiceId = null;
+    return {};
+  });
+}
+const finishBilling = (id, invoiceId) => updateSession(id, (s) => { s.invoiceId = invoiceId; delete s.draft; return {}; });
+const releaseBilling = (id) => updateSession(id, (s) => { s.status = 'closed'; s.invoiceId = null; return {}; });
+
+module.exports = {
+  MAX_PLACES, SELECT_MAX, readDB, update, getSession, updateSession,
+  readMenus, getMenu, placeNames, menuGroups, menuToText, textToMenu, saveMenu,
+  cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
+  createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
+  linesFromForm, addLines, removeLine, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, closeDue,
+  shoppingList, shoppingText, billNames, billText, parseBill, claimBilling, finishBilling, releaseBilling,
+};

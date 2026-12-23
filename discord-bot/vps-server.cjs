@@ -57,6 +57,7 @@ const {
   handlePaymentConfirm,
   paymentCommands,
 } = require('./commands/payment.cjs');
+const nitip = require('./commands/nitip.cjs');
 
 const {
   getInvoice,
@@ -202,6 +203,7 @@ async function handleHelp(interaction) {
     .setTitle('Siggy')
     .addFields(
       { name: '🧾 Tagihan', value: '`/invoice-create` | `/bayar` | `/invoice-owe` | `/invoice-recap` | `/invoice-search` | `/invoice-analytics` | `/invoice-delete` | `/invoice-merge` | `/invoice-link` | `/payment-set` | `/invoice-refresh` | `/invoice-remind`', inline: false },
+      { name: '🍱 Nitip makan', value: '`/nitip` | `/nitip-menu`', inline: false },
       { name: '🐌 Lainnya', value: '`/mood` | `/koleksi` | `/help`', inline: false },
     )
     .setTimestamp();
@@ -255,7 +257,7 @@ async function registerCommands() {
   // run unconditionally on every boot, so a restart loop (the VPS has OOM'd
   // before) could burn the quota and leave the server with no slash commands.
   // Register only when the definitions actually changed.
-  const invoiceAndPaymentCommands = [...invoiceCommandsSimple, ...paymentCommands];
+  const invoiceAndPaymentCommands = [...invoiceCommandsSimple, ...paymentCommands, ...nitip.nitipCommands];
   const SIGNATURE_FILE = path.join(
     process.env.DATA_DIR || path.join(__dirname, 'data'),
     'command-signature.json',
@@ -483,6 +485,11 @@ if (bcaFinance.enabled()) {
   console.log('[BCA] finance tracker off (env not set)');
 }
 
+// Nitip: close food orders at their deadline.
+cron.schedule('* * * * *', () => {
+  if (client.isReady()) nitip.tick(client).catch((e) => console.error('[Nitip] tick failed:', e.message));
+}, { timezone: 'Asia/Jakarta' });
+
 client.once('ready', () => {
   const instanceId = process.env.RENDER_SERVICE_ID || process.env.RAILWAY_SERVICE_NAME || 'LOCAL-' + Math.random().toString(36).substr(2, 5);
   console.log(`✅ ${client.user.tag} is online! [Instance: ${instanceId}]`);
@@ -555,12 +562,17 @@ client.on('interactionCreate', async (interaction) => {
           await interaction.editReply(reportMsg);
           break;
         case 'bayar': await handleBayar(interaction); break;
+        case 'nitip': await nitip.handleNitip(interaction); break;
+        case 'nitip-menu': await nitip.handleNitipMenu(interaction); break;
         case 'koleksi':
           await handleKoleksi(interaction);
           break;
       }
       return;
     }
+
+    // Food orders: every button, select and form of commands/nitip.cjs.
+    if (interaction.customId?.startsWith(nitip.PREFIX)) return await nitip.handleNitipInteraction(interaction);
 
     // 2. HANDLE BUTTONS
     if (interaction.isButton()) {
