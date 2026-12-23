@@ -3,13 +3,13 @@
  *
  *   payday    salary landed: move everything above a month's living costs to
  *             savings now; asked again on the next days until it is done.
- *             Sync down around the 1st: asks for the balance instead ("gajian 8jt")
+ *             No sync around the 1st: asks for the balance instead ("gajian 8jt")
  *   big       a payment of Rp300 rb or more: planned, not planned, fronted for
  *             friends, or savings
  *   weekly    Monday morning: what is left of the monthly allowance this week
  *   monthly   last evening of the month: savings against the plan
- *   sync      the myBCA sync has been dead for half a day (it drops and recovers
- *             by itself often, so shorter gaps are not worth a DM)
+ *   sync      only with BCA_SYNC_AUTO=1: the myBCA sync has been dead for half a
+ *             day (shorter gaps recover by themselves and are not worth a DM)
  *
  * tick() runs every few minutes. What was sent is kept in the encrypted ledger
  * (ledger.nudges), so a restart neither repeats nor loses a message.
@@ -229,7 +229,7 @@ function paydayAsk(goal, balance, now, credits = []) {
  * Everything to send now: [{ msg, commit(ledger) }]. commit runs only after the
  * DM went out, so a failed send is tried again on the next tick.
  */
-function due(finance, ledger, now, { agentOnline = false } = {}) {
+function due(finance, ledger, now, { agentOnline = false, autoSync = false } = {}) {
   const out = [];
   const goal = ledger.goal;
   const n = stateOf(ledger);
@@ -251,11 +251,11 @@ function due(finance, ledger, now, { agentOnline = false } = {}) {
           commit: (l) => { const x = stateOf(l).paydays.find((y) => y.id === p.id); if (x) { x.reminders++; x.lastAt = now; } },
         });
       }
-      // Payday, but the bank can't be read: he has to say it himself.
+      // Payday, but nobody synced: he has to say it himself.
       const okAt = ledger.lastLiveSync?.okAt || 0;
       if (Number(today.slice(8)) <= 3 && hour >= 12 && now - okAt >= 6 * 3600e3 && n.payAsk !== today && !n.paydays.some((x) => now - x.at <= 5 * DAY_MS)) {
         out.push({
-          msg: message('💰 **Udah gajian?** Gw lagi gak bisa baca mutasi BCA. Bales `gajian <saldo sekarang>`, contoh `gajian 8jt`, nanti gw itungin yang harus dipindahin ke tabungan.'),
+          msg: message('💰 **Udah gajian?** Kalau udah, bales `gajian <saldo sekarang>`, contoh `gajian 8jt`, nanti gw itungin yang harus dipindahin ke tabungan. Bales `sync` juga bisa, gw baca sendiri dari myBCA.'),
           commit: (l) => { stateOf(l).payAsk = today; },
         });
       }
@@ -289,7 +289,7 @@ function due(finance, ledger, now, { agentOnline = false } = {}) {
   }
 
   const sync = ledger.lastLiveSync;
-  if (sync && awake) {
+  if (autoSync && sync && awake) {
     // login_required already has its own DM (bca-sync.cjs).
     const failing = sync.status === 'error' && now - (sync.failingSince || now) >= SYNC_DEAD_MS;
     const silent = sync.status === 'ok' && !agentOnline && now - (sync.okAt || sync.at) >= 36 * 3600e3;
@@ -329,7 +329,7 @@ async function tick({ finance, send, sync, now = Date.now() }) {
         sent++;
       }
     }
-    for (const item of due(finance, finance.loadLedger(), now, { agentOnline: !!sync?.status(now).agentOnline })) {
+    for (const item of due(finance, finance.loadLedger(), now, { agentOnline: !!sync?.status(now).agentOnline, autoSync: !!sync?.autoSync() })) {
       await send(item.msg);
       finance._updateLedger((l) => {
         item.commit(l);

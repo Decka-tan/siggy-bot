@@ -219,3 +219,26 @@ test('friendsShares: one bill paid in several goes', () => {
   sh = run([row('a', 70000), row('b', 20000), row('x', 500000, 'Belanja')], [bill('b1', 130000, 110000)]);
   assert.equal(sh.size, 0);
 });
+
+test('a sync asked for by DM is answered: refused login, hold, then success; a web click is not', async () => {
+  const s = await start();
+  const ask = async (reason) => { s.queue.request(reason); return (await fetch(`${s.base}/api/finance/sync-poll?wait=1`)).json(); };
+  const fail = (message) => post(s.base, '/api/finance/sync-statement', { status: 'error', message });
+  try {
+    await ask('dm');
+    await fail('auto-login failed: Auto-login did not reach dashboard: login_required');
+    assert.match(s.dms.pop(), /gagal\. myBCA nolak login otomatis, coba lagi sejam lagi/);
+    await ask('dm');
+    await fail('auto-login failed: auto-login on hold until 13:50 after myBCA refused it; log in by hand to resume now');
+    assert.match(s.dms.pop(), /coba lagi jam 13\.50 WIB/);
+    assert.match(fin.webData().lastLiveSync.problem, /13\.50/);
+    await ask('dm');
+    await post(s.base, '/api/finance/sync-statement', { status: 'ok', end: today(), statement: { transactions: [] } });
+    assert.match(s.dms.pop(), /beres, gak ada transaksi baru/);
+    assert.equal(fin.webData().lastLiveSync.problem, null);
+    await ask('web');
+    await fail('auto-login failed: x');
+    await fail('auto-login failed: x'); // nobody asked
+    assert.equal(s.dms.length, 0);
+  } finally { await s.close(); }
+});

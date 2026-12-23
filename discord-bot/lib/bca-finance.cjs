@@ -371,7 +371,7 @@ async function pollAndNotify(client) {
   if (!enabled()) return;
   const pending = await sync();
   if (!pending.length) return;
-  // New myBCA email = money just moved; ask the agent for the full statement.
+  // New myBCA email = money just moved (only syncs with BCA_SYNC_AUTO=1).
   require('./bca-sync.cjs').request('email');
   const owner = await client.users.fetch(env().ownerId);
   for (const t of pending) {
@@ -824,6 +824,17 @@ function recordLiveSyncStatus(status, message, nowMs = Date.now()) {
   });
 }
 
+/** Why the last sync failed, in words for the owner; null when it worked. */
+function syncProblem(last) {
+  if (!last || last.status === 'ok') return null;
+  if (last.status === 'login_required') return 'myBCA belum login.';
+  const m = String(last.message || '');
+  const until = /on hold until (\d{2}):(\d{2})/.exec(m);
+  if (until) return `myBCA baru aja nolak login otomatis, coba lagi jam ${until[1]}.${until[2]} WIB.`;
+  if (/auto-login failed/.test(m)) return 'myBCA nolak login otomatis, coba lagi sejam lagi.';
+  return 'Mutasinya gak kebaca, coba lagi sebentar lagi.';
+}
+
 /**
  * Live rows with their overlaps resolved: inStatement when an e-statement
  * covers that month (the e-statement wins), dupEmail = id of the email row a
@@ -1026,9 +1037,9 @@ function syncCommandText(nowMs = Date.now()) {
   q.request('dm');
   const st = q.status(nowMs);
   const last = loadLedger().lastLiveSync;
-  const lastTxt = last ? `${wib(last.at, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} (${last.status}${last.status === 'ok' ? `, ${last.added} baru` : ''})` : 'belum pernah';
+  const lastTxt = last ? `${wib(last.at, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} (${last.status === 'ok' ? `berhasil, ${last.added} baru` : 'gagal'})` : 'belum pernah';
   const agent = st.agentOnline ? 'agent nyambung' : st.lastPollMs ? `agent terakhir nongol ${wib(st.lastPollMs, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}, kayaknya lagi mati` : 'agent belum pernah nyambung';
-  return `🔄 Sync BCA diminta (${agent}). Sync terakhir: ${lastTxt}.`;
+  return `🔄 Sync BCA diminta (${agent}). Sync terakhir: ${lastTxt}.${st.agentOnline ? ' Hasilnya gw kabarin di sini.' : ''}`;
 }
 
 /**
@@ -1307,7 +1318,7 @@ function webData() {
     standardCategories: cat.STANDARD,
     statements: Object.fromEntries(Object.entries(ledger.statements || {}).map(([k, s]) => [k, { summary: s.summary, rows: s.rows }])),
     live: view.filter((r) => !r.refunded).map(({ id, at, dir, amount, desc, party, label, pending, inStatement, dupEmail, category, categorySource }) => ({ id, at, dir, amount, desc: desc || '', party, label: label || null, pending: !!pending, inStatement, dupEmail: dupEmail || null, category: category || null, categorySource: categorySource || null, friends: fr(id) })),
-    lastLiveSync: ledger.lastLiveSync || null,
+    lastLiveSync: ledger.lastLiveSync ? { ...ledger.lastLiveSync, problem: syncProblem(ledger.lastLiveSync) } : null,
     budgets: ledger.budgets || {},
     liveSync: require('./bca-sync.cjs').status(),
   };
@@ -1470,7 +1481,7 @@ async function sendMonthlyRecap(client) {
 module.exports = {
   enabled, sync, pollAndNotify, handleOwnerDM, sendDailyRecap, sendMonthlyRecap,
   recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner, estimateBalance, incomeCommand,
-  ingestLiveStatement, recordLiveSyncStatus, liveView, liveDigest, setBudget, budgetWarnings, monthCategorySpend, spendRows, salaryPayer, friendsShares, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
+  ingestLiveStatement, recordLiveSyncStatus, syncProblem, liveView, liveDigest, setBudget, budgetWarnings, monthCategorySpend, spendRows, salaryPayer, friendsShares, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
   parseLiveStatement, liveDay, partyFrom, partyFromTrailer,
   backfillCategories, scheduleAiCategories, rememberPayer, canonicalName,
   // exported for tests

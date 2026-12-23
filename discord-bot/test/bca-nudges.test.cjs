@@ -169,13 +169,16 @@ test('month end: savings against the plan, only from the start month', async () 
 test('dead sync: told after half a day, not every tick, not when it works', async () => {
   const sync = (status) => (l) => { l.lastLiveSync = { at: wibAt('2027-01-12', 11), status, okAt: wibAt('2027-01-12', 8), failingSince: status === 'ok' ? null : wibAt('2027-01-12', 9), message: 'x' }; };
   seed(sync('error'));
-  assert.equal((await run(wibAt('2027-01-12', 20))).length, 0);
-  assert.match((await run(wibAt('2027-01-12', 21)))[0].content, /terakhir kebaca 12 Jan 08\.00/);
-  assert.equal((await run(wibAt('2027-01-13', 21))).length, 0);
-  assert.equal((await run(wibAt('2027-01-15', 21))).length, 1);
-  seed(sync('ok'));
+  const auto = (agentOnline) => ({ status: () => ({ agentOnline }), autoSync: () => true });
+  assert.equal((await run(wibAt('2027-01-12', 20), auto(false))).length, 0);
+  // Syncs on request only: nothing is expected to run, so nothing is dead.
   assert.equal((await run(wibAt('2027-01-12', 21))).length, 0);
-  assert.equal((await run(wibAt('2027-01-14', 9), { status: () => ({ agentOnline: true }) })).length, 0);
+  assert.match((await run(wibAt('2027-01-12', 21), auto(false)))[0].content, /terakhir kebaca 12 Jan 08\.00/);
+  assert.equal((await run(wibAt('2027-01-13', 21), auto(false))).length, 0);
+  assert.equal((await run(wibAt('2027-01-15', 21), auto(false))).length, 1);
+  seed(sync('ok'));
+  assert.equal((await run(wibAt('2027-01-12', 21), auto(false))).length, 0);
+  assert.equal((await run(wibAt('2027-01-14', 9), auto(true))).length, 0);
 });
 
 test('payday with the bank unreadable: asks for the balance, "gajian" gives the same ask, late sync does not repeat it', async () => {

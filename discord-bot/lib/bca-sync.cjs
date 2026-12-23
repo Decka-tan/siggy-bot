@@ -6,11 +6,13 @@
  * long-polls `GET /api/finance/sync-poll` (through the web proxy, which checks
  * MYBCA_SYNC_TOKEN) and posts what it read to `POST /api/finance/sync-statement`.
  *
- * A sync is requested when money just moved or someone asks:
- *   email  - a new bca@bca.co.id mail was parsed (bca-finance.pollAndNotify)
- *   bayar  - a /bayar claim or a transfer proof for one of the owner's bills
- *   dm     - the owner DMs "sync" / "sync bca"
+ * A sync may log in to myBCA, and myBCA refuses most automated logins, so only
+ * the owner starts one:
+ *   dm     - the owner DMs "sync" / "sync bca" (told how it went)
  *   web    - the Sync BCA button on /invoice/keuangan
+ * BCA_SYNC_AUTO=1 also syncs whenever money moved:
+ *   email        - a new bca@bca.co.id mail was parsed (bca-finance.pollAndNotify)
+ *   bayar, proof - a /bayar claim or a transfer proof for one of the owner's bills
  * Requests are coalesced: a burst within DEBOUNCE_MS becomes one trigger, and
  * two triggers are at least COOLDOWN_MS apart so myBCA is not hammered.
  *
@@ -25,11 +27,14 @@ const AGENT_ONLINE_MS = 90_000; // a poll at least this recently = agent is up
 const LOGIN_DM_EVERY_MS = 60 * 60 * 1000;
 const MAX_STATEMENT_BYTES = 512 * 1024;
 const REASONS = new Set(['email', 'bayar', 'proof', 'dm', 'web', 'manual']);
+const OWNER_REASONS = new Set(['dm', 'web']);
+const autoSync = () => process.env.BCA_SYNC_AUTO === '1';
 
 function createSyncQueue({ debounceMs = DEBOUNCE_MS, cooldownMs = COOLDOWN_MS, now = Date.now } = {}) {
   let pending = null; // { reasons: Set, firstAt }
   let lastDeliveredAt = 0;
   let lastPollMs = 0;
+  let delivered = []; // reasons of the sync the agent is working on
   let timer = null;
   const waiters = new Set();
 
@@ -39,6 +44,7 @@ function createSyncQueue({ debounceMs = DEBOUNCE_MS, cooldownMs = COOLDOWN_MS, n
     const out = { triggered: true, reasons: [...pending.reasons].sort(), requestedAt: pending.firstAt };
     pending = null;
     lastDeliveredAt = now();
+    delivered = out.reasons;
     return out;
   }
 
@@ -92,6 +98,13 @@ function createSyncQueue({ debounceMs = DEBOUNCE_MS, cooldownMs = COOLDOWN_MS, n
     return { promise, cancel: () => w.finish({ triggered: false, cancelled: true }) };
   }
 
+  /** Why the sync that just reported back was asked for; [] when Siggy didn't ask. */
+  function takeDelivered() {
+    const out = delivered;
+    delivered = [];
+    return out;
+  }
+
   function status(nowMs = now()) {
     return {
       pending: !!pending,
@@ -105,19 +118,22 @@ function createSyncQueue({ debounceMs = DEBOUNCE_MS, cooldownMs = COOLDOWN_MS, n
   function reset() {
     for (const w of [...waiters]) w.finish({ triggered: false, cancelled: true });
     if (timer) clearTimeout(timer);
-    timer = null; pending = null; lastDeliveredAt = 0; lastPollMs = 0;
+    timer = null; pending = null; lastDeliveredAt = 0; lastPollMs = 0; delivered = [];
   }
 
-  return { request, wait, status, reset, _waiters: waiters };
+  return { request, wait, status, takeDelivered, reset, _waiters: waiters };
 }
 
 const queue = createSyncQueue();
+
+/** Everything outside the HTTP handler asks through here. null = not allowed to start a sync. */
+const request = (reason) => (OWNER_REASONS.has(reason) || autoSync() ? queue.request(reason) : null);
 
 /** Payment flows call this; only the BCA owner's own bills are worth a sync. */
 function requestForCreator(creatorId, reason) {
   const owner = process.env.BCA_OWNER_ID;
   if (!owner || String(creatorId || '') !== String(owner)) return null;
-  return queue.request(reason);
+  return request(reason);
 }
 
 // ============ HTTP (called by vps-server.cjs after the x-siggy-token check) ============
@@ -214,9 +230,15 @@ function createHandler(deps) {
         if (!finance.enabled()) return reply(503, { error: 'finance tracker off' });
         const status = body && body.status;
         if (!finance.isValidSyncStatus(status)) return reply(400, { error: 'bad status' });
+        // The web page shows the outcome itself; a DM "sync" needs an answer.
+        const askedByDm = q.takeDelivered().includes('dm');
+        const answer = async (text) => {
+          if (askedByDm) await deps.notifyOwner(text).catch((e) => console.error('[BCA sync] result DM failed:', e.message));
+        };
 
         if (status !== 'ok') {
-          finance.recordLiveSyncStatus(status, body.message, now());
+          const last = finance.recordLiveSyncStatus(status, body.message, now());
+          if (status === 'error') await answer(`❌ Sync BCA gagal. ${finance.syncProblem(last)}`);
           let notified = false;
           if (status === 'login_required' && now() - lastLoginDmAt >= LOGIN_DM_EVERY_MS) {
             lastLoginDmAt = now();
@@ -229,7 +251,8 @@ function createHandler(deps) {
 
         const result = finance.ingestLiveStatement(body, { nowMs: now() });
         if (result.error) {
-          finance.recordLiveSyncStatus('error', `unreadable statement: ${result.error}`, now());
+          const last = finance.recordLiveSyncStatus('error', `unreadable statement: ${result.error}`, now());
+          await answer(`❌ Sync BCA gagal. ${finance.syncProblem(last)}`);
           return reply(422, { error: result.error });
         }
         // Money that a proof already settled a bill for is spent: without this the
@@ -257,6 +280,7 @@ function createHandler(deps) {
           const digest = finance.liveDigest(result.added, { skip: covered, nowMs: now() });
           if (digest) await deps.notifyNewRows(digest).catch((e) => console.error('[BCA sync] digest DM failed:', e.message));
         }
+        await answer(`✅ Sync BCA beres, ${result.added.length ? `${result.added.length} transaksi baru` : 'gak ada transaksi baru'}.`);
         console.log(`[BCA sync] ${result.added.length} new of ${result.total} rows${result.invalid ? `, ${result.invalid} unreadable` : ''}`);
         return reply(200, { ok: true, added: result.added.length, total: result.total, invalid: result.invalid, has_balance: !!result.hasBalance, suggestions: suggestions.length });
       }).catch((e) => {
@@ -273,7 +297,7 @@ function createHandler(deps) {
 
 module.exports = {
   createSyncQueue, createHandler, requestForCreator,
-  request: (reason) => queue.request(reason),
+  request, autoSync,
   status: (nowMs) => queue.status(nowMs),
   queue,
   DEBOUNCE_MS, COOLDOWN_MS,

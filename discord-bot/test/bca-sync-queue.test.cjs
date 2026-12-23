@@ -76,9 +76,25 @@ test('unknown reasons are recorded as manual and agentOnline follows polls', asy
   assert.deepEqual((await w.promise).reasons, ['manual']);
 });
 
-test('requestForCreator only fires for the BCA owner', () => {
+test('without BCA_SYNC_AUTO only the owner starts a sync', () => {
   const sync = require('../lib/bca-sync.cjs');
   sync.queue.reset();
+  delete process.env.BCA_SYNC_AUTO;
+  process.env.BCA_OWNER_ID = '100000000000000001';
+  for (const r of ['email', 'bayar', 'proof', 'manual', undefined]) assert.equal(sync.request(r), null);
+  assert.equal(sync.requestForCreator('100000000000000001', 'proof'), null);
+  assert.equal(sync.status().pending, false);
+  assert.ok(sync.request('dm'));
+  assert.ok(sync.request('web'));
+  assert.deepEqual(sync.status().pendingReasons, ['dm', 'web']);
+  sync.queue.reset();
+});
+
+test('requestForCreator only fires for the BCA owner', (t) => {
+  const sync = require('../lib/bca-sync.cjs');
+  sync.queue.reset();
+  process.env.BCA_SYNC_AUTO = '1';
+  t.after(() => { delete process.env.BCA_SYNC_AUTO; });
   process.env.BCA_OWNER_ID = '100000000000000001';
   assert.equal(sync.requestForCreator('100000000000000002', 'bayar'), null);
   assert.equal(sync.status().pending, false);
