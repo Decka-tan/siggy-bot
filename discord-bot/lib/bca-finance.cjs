@@ -346,7 +346,9 @@ function liveDigest(added, { skip = new Set(), nowMs = Date.now(), webUrl = 'htt
   const emailed = (loadLedger().txs || []).filter((t) => t.notified);
   const fromEmail = (r) => r.dir === 'out' && emailed.some((t) => Math.abs(Number(t.amount) - r.amount) < 1
     && Math.abs((Number(t.at) || 0) - (r.at || dayStart(r.day))) <= DAY_MS * 1.5);
-  const rows = (added || []).filter((r) => !skip.has(r) && !fromEmail(r))
+  const told = new Set(emailed.map((t) => t.id));
+  const dup = new Set(liveView().filter((r) => r.dupEmail && told.has(r.dupEmail)).map((r) => r.id));
+  const rows = (added || []).filter((r) => !skip.has(r) && !dup.has(r.id) && !fromEmail(r))
     .sort((a, b) => (b.at || 0) - (a.at || 0) || (b.seenAt || 0) - (a.seenAt || 0));
   if (!rows.length) return null;
   const line = (r) => {
@@ -411,12 +413,13 @@ const sumBy = (rows, keyOf) => {
 function recapText(kind) {
   const { start, end, label } = wibRange(kind);
   const ledger = loadLedger();
+  const view = liveView(ledger);
   const txs = ledger.txs.filter((t) => t.ok && t.at >= start && t.at < end);
   const stRows = Object.values(ledger.statements || {}).flatMap((s) => s.rows).filter((r) => r.at >= start && r.at < end);
   const stIn = stRows.filter((r) => r.dir === 'in');
   const stOut = stRows.filter((r) => r.dir === 'out');
   const bills = siggyBills().filter((b) => b.at >= start && b.at < end);
-  const liveRows = liveView(ledger).filter((r) => !r.inStatement && r.at >= start && r.at < end);
+  const liveRows = view.filter((r) => !r.inStatement && !r.refunded && r.at >= start && r.at < end);
   if (!txs.length && !stRows.length && !bills.length && !liveRows.length) return `📒 Rekap ${label}: belum ada transaksi yang kecatet.`;
 
   const lines = [`📒 **Rekap ${label}**`, ''];
@@ -825,6 +828,7 @@ function recordLiveSyncStatus(status, message, nowMs = Date.now()) {
  * Live rows with their overlaps resolved: inStatement when an e-statement
  * covers that month (the e-statement wins), dupEmail = id of the email row a
  * debit matches (same amount, within a day; each email row used once).
+ * refunded = this debit was given back, or this credit is what gave it back.
  */
 function liveView(ledger = loadLedger()) {
   // Re-derive the sender from the trailer: rows stored before the trailer
@@ -832,13 +836,43 @@ function liveView(ledger = loadLedger()) {
   const rows = (ledger.live?.rows || []).map((r) => ({ ...r, party: partyFromTrailer(r.desc) || r.party }));
   const stMonths = new Set(Object.keys(ledger.statements || {}));
   const emails = ledger.txs.filter((t) => t.ok).map((t) => ({ t, used: false }));
+  markRefunds(rows);
   for (const r of rows) {
     r.inStatement = stMonths.has(r.day.slice(0, 7));
-    if (r.dir !== 'out') continue;
+    // BCA never emails card payments, so a refunded one must not use up another payment's email.
+    if (r.dir !== 'out' || r.refunded) continue;
     const hit = emails.find((e) => !e.used && e.t.amount === r.amount && Math.abs(dayStart(dayKey(e.t.at)) - dayStart(r.day)) <= DAY_MS);
     if (hit) { hit.used = true; r.dupEmail = hit.t.id; }
   }
+  // The email shows amount + fee as one number, the statement as two lines
+  // ("TRANSFER KE 002 X" and "BIAYA TXN KE 002 X"): both belong to that email.
+  const receiver = (r, re) => { const m = re.exec(String(r.desc || '').toUpperCase().replace(/\s+/g, ' ').trim()); return m ? m[1] : null; };
+  for (const fee of rows) {
+    const to = fee.dir === 'out' && !fee.dupEmail ? receiver(fee, /^BIAYA TXN KE (.+)$/) : null;
+    if (!to) continue;
+    const main = rows.find((r) => r.dir === 'out' && !r.dupEmail && r.day === fee.day && receiver(r, /^TRANSFER KE (.+)$/) === to);
+    const hit = main && emails.find((e) => !e.used && e.t.amount === main.amount + fee.amount && Math.abs(dayStart(dayKey(e.t.at)) - dayStart(main.day)) <= DAY_MS);
+    if (hit) { hit.used = true; main.dupEmail = hit.t.id; fee.dupEmail = hit.t.id; }
+  }
   return rows;
+}
+
+const REFUND_DAYS = 45;
+/** "KOR TRN MASTERCARD SHOPX 12/15" and "TRN MASTERCARD DBT SHOPX <card>/Y" -> "SHOPX". */
+const cardShop = (desc) => String(desc || '').toUpperCase().replace(/^KOR\s+/, '').replace(/\bTRN (MASTERCARD|VISA|GPN)\b|\bDBT\b/g, ' ')
+  .replace(/\b\d{12,}\S*/g, ' ').replace(/\b\d{2}\/\d{2}\b/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** Card payments the bank reversed (test charges, cancelled orders): pair each with its debit, once. */
+function markRefunds(rows) {
+  for (const c of rows) {
+    if (c.dir !== 'in' || !/^(KR INTERCHANGE|KOR TRN)\b/i.test(String(c.party || '').trim())) continue;
+    const shop = cardShop(c.desc);
+    if (!shop) continue;
+    const debit = rows.filter((r) => r.dir === 'out' && !r.refunded && r.amount === c.amount && cardShop(r.desc) === shop
+      && dayStart(c.day) >= dayStart(r.day) && dayStart(c.day) - dayStart(r.day) <= REFUND_DAYS * DAY_MS)
+      .sort((a, b) => dayStart(b.day) - dayStart(a.day))[0];
+    if (debit) { debit.refunded = true; c.refunded = true; }
+  }
 }
 
 /**
@@ -983,6 +1017,7 @@ const RECAP_RE = /^rekap(?:\s+(.+?))?\s*$/i;
 const RECAP_WORDS = new Set(['hari', 'kemarin', 'minggu', 'bulan', 'bulanlalu']);
 const CAT_RE = /^kat(?:egori)?\s+(.{1,40})$/i;
 const SYNC_RE = /^sync(?:\s+bca)?$/i;
+const SAVE_RE = /^nabung(?:\s+(.{1,40}))?$/i;
 
 /** "sync" / "sync bca" in DM: queue a live sync and say how the agent is doing. */
 function syncCommandText(nowMs = Date.now()) {
@@ -1081,6 +1116,12 @@ async function handleOwnerDM(message) {
     return true;
   }
 
+  const n = text.match(SAVE_RE);
+  if (n) {
+    await message.reply({ content: require('./bca-nudges.cjs').command(n[1] || ''), allowedMentions: { parse: [] } });
+    return true;
+  }
+
   const c = text.match(CAT_RE);
   if (c && message.reference?.messageId) {
     const txId = loadLedger().dmToTx[message.reference.messageId];
@@ -1158,14 +1199,33 @@ function billSums(bills) {
   return { paid, unpaid, paidN, unpaidN };
 }
 
+const nextMonth = (k) => { const [y, m] = k.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
+
+/**
+ * Salary = the party that sent >= Rp3 jt in the most months. It lands around
+ * the 1st; a payment dated the 25th or later counts for the next month.
+ * Returns { payer, paid: Map(month the pay is for -> row) } or null.
+ */
+function salaryPayer(ledger = loadLedger()) {
+  const monthsBy = new Map();
+  for (const k of Object.keys(ledger.statements || {}).sort()) {
+    for (const r of ledger.statements[k].rows) {
+      if (r.dir !== 'in' || r.amount < 3e6) continue;
+      const d = new Date(r.at + WIB_MS);
+      const ym = d.toISOString().slice(0, 7);
+      if (!monthsBy.has(r.party)) monthsBy.set(r.party, new Map());
+      monthsBy.get(r.party).set(d.getUTCDate() >= 25 ? nextMonth(ym) : ym, r);
+    }
+  }
+  const [payer, paid] = [...monthsBy.entries()].sort((a, b) => b[1].size - a[1].size)[0] || [];
+  return payer && paid.size >= 3 ? { payer, paid } : null;
+}
+
 /**
  * Balance right now, estimated: last e-statement closing balance, plus the
  * salary expected since then, plus Siggy repayments since then, minus myBCA
  * spending since then. Debit card, ATM and other transfers in are not seen
  * until the next e-statement, so this is a guide, not the bank's number.
- *
- * Salary = the party that sent >= Rp3 jt in the most months. It lands around
- * the 1st; a payment dated the 25th or later counts for the next month.
  */
 function estimateBalance(now = Date.now(), ledger = loadLedger(), bills = siggyBills()) {
   // myBCA's own balance from the live sync beats any estimate: only email
@@ -1187,24 +1247,14 @@ function estimateBalance(now = Date.now(), ledger = loadLedger(), bills = siggyB
   const last = ledger.statements[lastKey];
   if (last.summary?.closing == null) return null;
   const WIBMS = 7 * 3600 * 1000;
-  const ym = (ms) => new Date(ms + WIBMS).toISOString().slice(0, 7);
-  const dayOf = (ms) => new Date(ms + WIBMS).getUTCDate();
-  const nextKey = (k) => { const [y, m] = k.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
+  const nextKey = nextMonth;
   const startOf = (k) => { const [y, m] = k.split('-').map(Number); return Date.UTC(y, m - 1, 1) - WIBMS; };
   const since = startOf(nextKey(lastKey));
 
-  // Salary payer and the month each payment is for.
-  const big = keys.flatMap((k) => ledger.statements[k].rows.filter((r) => r.dir === 'in' && r.amount >= 3e6));
-  const monthsBy = new Map();
-  for (const r of big) {
-    const forMonth = dayOf(r.at) >= 25 ? nextKey(ym(r.at)) : ym(r.at);
-    if (!monthsBy.has(r.party)) monthsBy.set(r.party, new Map());
-    monthsBy.get(r.party).set(forMonth, r);
-  }
-  const [payer, paid] = [...monthsBy.entries()].sort((a, b) => b[1].size - a[1].size)[0] || [];
+  const { payer, paid } = salaryPayer(ledger) || {};
   const manual = ledger.incomes || [];
   const incomes = [];
-  if (payer && paid.size >= 3 && !manual.some((x) => x.payer === payer)) {
+  if (payer && !manual.some((x) => x.payer === payer)) {
     const latest = [...paid.values()].sort((a, b) => b.at - a.at)[0];
     const months = [];
     for (let k = nextKey(lastKey); startOf(k) <= now; k = nextKey(k)) if (!paid.has(k)) months.push(k);
@@ -1223,9 +1273,10 @@ function estimateBalance(now = Date.now(), ledger = loadLedger(), bills = siggyB
   }
   const incomeTotal = incomes.reduce((s, x) => s + x.total, 0);
 
+  const view = liveView(ledger);
   const outRows = ledger.txs.filter((t) => t.ok && t.at >= since && t.at <= now);
   // Debits the bank listed that never came by email (debit card, ATM, auto-debit).
-  const liveOut = liveView(ledger).filter((r) => r.dir === 'out' && !r.dupEmail && !r.inStatement && r.at >= since && r.at <= now);
+  const liveOut = view.filter((r) => r.dir === 'out' && !r.dupEmail && !r.refunded && !r.inStatement && r.at >= since && r.at <= now);
   const out = outRows.reduce((s, t) => s + t.amount, 0) + liveOut.reduce((s, r) => s + r.amount, 0);
   const siggyIn = billSums(bills.filter((b) => b.at >= since && b.at <= now)).paid;
   const estimate = last.summary.closing + incomeTotal + siggyIn - out;
@@ -1238,6 +1289,8 @@ function webData() {
   const siggy = siggyBills();
   const shares = friendsShares(ledger, siggy);
   const fr = (id) => shares.get(id) || null;
+  // A payment that was given back and its refund cancel out: neither is spending nor income.
+  const view = liveView(ledger);
   return {
     estimate: estimateBalance(Date.now(), ledger, siggy),
     siggy,
@@ -1245,7 +1298,7 @@ function webData() {
     txs: ledger.txs.map(({ id, at, type, payee, amount, ok, remarks, category, categorySource }) => ({ id, at, type, payee, amount, ok, remarks, category, categorySource: categorySource || (category ? 'manual' : null), friends: fr(id) })),
     standardCategories: cat.STANDARD,
     statements: Object.fromEntries(Object.entries(ledger.statements || {}).map(([k, s]) => [k, { summary: s.summary, rows: s.rows }])),
-    live: liveView(ledger).map(({ id, at, dir, amount, desc, party, label, pending, inStatement, dupEmail, category, categorySource }) => ({ id, at, dir, amount, desc: desc || '', party, label: label || null, pending: !!pending, inStatement, dupEmail: dupEmail || null, category: category || null, categorySource: categorySource || null, friends: fr(id) })),
+    live: view.filter((r) => !r.refunded).map(({ id, at, dir, amount, desc, party, label, pending, inStatement, dupEmail, category, categorySource }) => ({ id, at, dir, amount, desc: desc || '', party, label: label || null, pending: !!pending, inStatement, dupEmail: dupEmail || null, category: category || null, categorySource: categorySource || null, friends: fr(id) })),
     lastLiveSync: ledger.lastLiveSync || null,
     budgets: ledger.budgets || {},
     liveSync: require('./bca-sync.cjs').status(),
@@ -1276,9 +1329,10 @@ const FOOD_FIRST = ['Makan', 'Jajan & Kopi'];
 
 /** Money out as the web page counts it: myBCA email rows plus live debits the email never showed. */
 function spendRows(ledger = loadLedger()) {
+  const view = liveView(ledger);
   return [
-    ...ledger.txs.filter((t) => t.ok).map((t) => ({ id: t.id, at: t.at, amount: t.amount, category: t.category || null })),
-    ...liveView(ledger).filter((r) => r.dir === 'out' && !r.dupEmail && !r.inStatement).map((r) => ({ id: r.id, at: r.at, amount: r.amount, category: r.category || null })),
+    ...ledger.txs.filter((t) => t.ok).map((t) => ({ id: t.id, at: t.at, amount: t.amount, category: t.category || null, name: t.payee })),
+    ...view.filter((r) => r.dir === 'out' && !r.dupEmail && !r.refunded && !r.inStatement).map((r) => ({ id: r.id, at: r.at, amount: r.amount, category: r.category || null, name: r.party })),
   ];
 }
 
@@ -1408,7 +1462,7 @@ async function sendMonthlyRecap(client) {
 module.exports = {
   enabled, sync, pollAndNotify, handleOwnerDM, sendDailyRecap, sendMonthlyRecap,
   recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner, estimateBalance, incomeCommand,
-  ingestLiveStatement, recordLiveSyncStatus, liveView, liveDigest, setBudget, budgetWarnings, monthCategorySpend, friendsShares, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
+  ingestLiveStatement, recordLiveSyncStatus, liveView, liveDigest, setBudget, budgetWarnings, monthCategorySpend, spendRows, salaryPayer, friendsShares, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
   parseLiveStatement, liveDay, partyFrom, partyFromTrailer,
   backfillCategories, scheduleAiCategories, rememberPayer, canonicalName,
   // exported for tests

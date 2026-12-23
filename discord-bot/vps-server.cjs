@@ -467,6 +467,12 @@ if (bcaFinance.enabled()) {
   cron.schedule('*/2 * * * *', () => {
     bcaFinance.pollAndNotify(client).catch((e) => console.error('[BCA] poll failed:', e.message));
   }, { timezone: 'Asia/Jakarta' });
+  // Payday, big payments, weekly allowance, month-end savings, dead sync (lib/bca-nudges.cjs).
+  cron.schedule('*/5 * * * *', () => {
+    if (!client.isReady()) return;
+    const send = async (msg) => (await client.users.fetch(process.env.BCA_OWNER_ID)).send(msg);
+    require('./lib/bca-nudges.cjs').tick({ finance: bcaFinance, send, sync: bcaSync }).catch((e) => console.error('[BCA] nudges failed:', e.message));
+  }, { timezone: 'Asia/Jakarta' });
   cron.schedule('0 21 * * *', () => {
     bcaFinance.sendDailyRecap(client).catch((e) => console.error('[BCA] daily recap failed:', e.message));
   }, { timezone: 'Asia/Jakarta' });
@@ -584,6 +590,7 @@ client.on('interactionCreate', async (interaction) => {
       // BCA live sync suggestion: Lunasi <kandidat> / Abaikan (owner only, lib/bca-suggest.cjs).
       if (customId.startsWith('prf|')) return require('./lib/proof-settle.cjs').handleButton(interaction);
       if (customId.startsWith('bcasug|')) return require('./lib/bca-suggest.cjs').handleButton(interaction);
+      if (customId.startsWith('nud|')) return require('./lib/bca-nudges.cjs').handleButton(interaction);
 
       return;
     }
