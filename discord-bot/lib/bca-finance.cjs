@@ -1018,6 +1018,7 @@ const RECAP_WORDS = new Set(['hari', 'kemarin', 'minggu', 'bulan', 'bulanlalu'])
 const CAT_RE = /^kat(?:egori)?\s+(.{1,40})$/i;
 const SYNC_RE = /^sync(?:\s+bca)?$/i;
 const SAVE_RE = /^nabung(?:\s+(.{1,40}))?$/i;
+const PAYDAY_RE = /^gajian(?:\s+(.{1,40}))?$/i;
 
 /** "sync" / "sync bca" in DM: queue a live sync and say how the agent is doing. */
 function syncCommandText(nowMs = Date.now()) {
@@ -1119,6 +1120,13 @@ async function handleOwnerDM(message) {
   const n = text.match(SAVE_RE);
   if (n) {
     await message.reply({ content: require('./bca-nudges.cjs').command(n[1] || ''), allowedMentions: { parse: [] } });
+    return true;
+  }
+
+  const pay = text.match(PAYDAY_RE);
+  if (pay) {
+    const res = require('./bca-nudges.cjs').paydayCommand(pay[1] || '');
+    await message.reply(typeof res === 'string' ? { content: res, allowedMentions: { parse: [] } } : res);
     return true;
   }
 

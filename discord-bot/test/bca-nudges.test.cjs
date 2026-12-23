@@ -166,16 +166,35 @@ test('month end: savings against the plan, only from the start month', async () 
   assert.equal((await run(wibAt('2027-01-31', 21))).length, 0);
 });
 
-test('dead sync: told after 3 hours, not every tick, not when it works', async () => {
-  const sync = (status, h) => (l) => { l.lastLiveSync = { at: wibAt('2027-01-12', h), status, okAt: wibAt('2027-01-12', 8), failingSince: status === 'ok' ? null : wibAt('2027-01-12', 9), message: 'login gagal' }; };
-  seed(sync('error', 11));
-  assert.equal((await run(wibAt('2027-01-12', 11))).length, 0);
-  assert.match((await run(wibAt('2027-01-12', 12)))[0].content, /terakhir kebaca 12 Jan 08\.00/);
-  assert.equal((await run(wibAt('2027-01-13', 12))).length, 0);
-  assert.equal((await run(wibAt('2027-01-15', 12))).length, 1);
-  seed(sync('ok', 8));
+test('dead sync: told after half a day, not every tick, not when it works', async () => {
+  const sync = (status) => (l) => { l.lastLiveSync = { at: wibAt('2027-01-12', 11), status, okAt: wibAt('2027-01-12', 8), failingSince: status === 'ok' ? null : wibAt('2027-01-12', 9), message: 'x' }; };
+  seed(sync('error'));
+  assert.equal((await run(wibAt('2027-01-12', 20))).length, 0);
+  assert.match((await run(wibAt('2027-01-12', 21)))[0].content, /terakhir kebaca 12 Jan 08\.00/);
+  assert.equal((await run(wibAt('2027-01-13', 21))).length, 0);
+  assert.equal((await run(wibAt('2027-01-15', 21))).length, 1);
+  seed(sync('ok'));
   assert.equal((await run(wibAt('2027-01-12', 21))).length, 0);
   assert.equal((await run(wibAt('2027-01-14', 9), { status: () => ({ agentOnline: true }) })).length, 0);
+});
+
+test('payday with the bank unreadable: asks for the balance, "gajian" gives the same ask, late sync does not repeat it', async () => {
+  const dead = (l) => { l.lastLiveSync = { at: wibAt('2027-01-01', 9), status: 'error', okAt: wibAt('2026-12-31', 22), failingSince: wibAt('2027-01-01', 8), message: 'x' }; };
+  seed(dead);
+  assert.equal((await run(wibAt('2027-01-01', 11))).length, 0);
+  const out = await run(wibAt('2027-01-01', 12));
+  assert.equal(out.length, 1);
+  assert.match(out[0].content, /Udah gajian/);
+  assert.equal((await run(wibAt('2027-01-01', 13))).length, 0);
+  const m = nud.paydayCommand('6,5jt', { now: wibAt('2027-01-01', 14) });
+  assert.match(m.content, /Pindahin Rp2\.500\.000/);
+  assert.equal(m.components[0].components.length, 2);
+  fin._updateLedger(payday); // sync recovers and brings the salary row
+  assert.equal((await run(wibAt('2027-01-01', 18))).length, 0);
+  assert.match((await run(wibAt('2027-01-02', 9)))[0].content, /belum liat Rp2\.500\.000/);
+  assert.match(nud.paydayCommand(''), /contoh/);
+  seed((l) => { dead(l); l.lastLiveSync.okAt = wibAt('2027-01-01', 10); }); // read this morning: no need to ask
+  assert.equal((await run(wibAt('2027-01-01', 13))).length, 0);
 });
 
 test('a failed DM is sent again next time', async () => {
