@@ -329,9 +329,9 @@ const payeeKey = (p) => String(p || '').trim().toUpperCase();
 const rp = (n) => 'Rp' + Math.round(Number(n || 0)).toLocaleString('id-ID');
 const wib = (ms, opts) => new Date(ms).toLocaleString('id-ID', { timeZone: TZ, ...opts });
 
-/** The DM for one payment from the BCA mail. */
-function txCard(t) {
-  const { card, table, md } = require('./money-card.cjs');
+/** The DM for one payment from the BCA mail, with a menu for its category; note = what a pick just did. */
+function txCard(t, note = null) {
+  const { card, table, md, categoryMenu } = require('./money-card.cjs');
   return card('out', [
     `### -${rp(t.amount)}\nKe **${md(t.payee || 'tanpa nama')}**${t.ok ? '' : `\n⚠️ ${md(t.status || 'gagal')}`}`,
     table([
@@ -340,8 +340,8 @@ function txCard(t) {
       ['Jam', wib(t.at, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })],
       ['Catatan', md(t.remarks)],
     ]),
-    `-# Bales pesan ini pakai \`kat <nama>\` buat ${t.category ? 'ganti' : 'ngasih'} kategori.`,
-  ]);
+    note,
+  ], categoryMenu(t, [...new Set([...cat.knownCategories(loadLedger()), ...cat.STANDARD])]));
 }
 
 /**

@@ -58,6 +58,7 @@ const {
   paymentCommands,
 } = require('./commands/payment.cjs');
 const nitip = require('./commands/nitip.cjs');
+const moneyCard = require('./lib/money-card.cjs');
 
 const {
   getInvoice,
@@ -573,6 +574,8 @@ client.on('interactionCreate', async (interaction) => {
 
     // Food orders: every button, select and form of commands/nitip.cjs.
     if (interaction.customId?.startsWith(nitip.PREFIX)) return await nitip.handleNitipInteraction(interaction);
+    // Category menu and form on the owner's money cards.
+    if (interaction.customId?.startsWith(moneyCard.CATEGORY)) return await moneyCard.handleCategory(interaction);
 
     // 2. HANDLE BUTTONS
     if (interaction.isButton()) {
