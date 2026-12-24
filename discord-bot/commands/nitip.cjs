@@ -84,6 +84,12 @@ function billUrl(s) {
   return inv?.messageId ? `https://discord.com/channels/${inv.guildId}/${inv.channelId}/${inv.messageId}` : null;
 }
 
+/** The bill of a nitip was deleted: redraw the card that linked to it, if there is one. */
+async function refreshBilledCard(client, invoiceId) {
+  const s = Object.values(N.readDB().sessions).find((x) => x.invoiceId === invoiceId);
+  if (s) await refreshCard(client, s.id);
+}
+
 /** A taste of the menu, shown until someone orders there. */
 function menuTeaser(place) {
   const items = N.getMenu(place)?.items || [];
@@ -530,7 +536,7 @@ async function submitBill(interaction, s) {
   try {
     const { invoice, rewards } = await require('./invoice-simple.cjs').createAndPostInvoice({
       guild: interaction.guild, channelId, creator: { id: interaction.user.id, username: interaction.user.username },
-      title: N.clean(draft.title) || 'Makan siang', date: N.wibDate(s.createdAt), participants: parsed.participants,
+      title: N.clean(draft.title) || 'Makan siang', date: N.wibDate(s.createdAt), participants: parsed.participants, source: 'nitip',
     });
     const done = N.finishBilling(s.id, invoice.id);
     await refreshCard(interaction.client, s.id);
@@ -709,4 +715,4 @@ async function tick(client) {
   }
 }
 
-module.exports = { PREFIX, nitipCommands, handleNitip, handleNitipMenu, handleNitipInteraction, tick, refreshCard, cardPayload };
+module.exports = { PREFIX, nitipCommands, handleNitip, handleNitipMenu, handleNitipInteraction, tick, refreshCard, refreshBilledCard, cardPayload };

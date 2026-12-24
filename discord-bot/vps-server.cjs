@@ -592,6 +592,7 @@ client.on('interactionCreate', async (interaction) => {
       if (customId.startsWith('invoice_bayar_') || customId.startsWith('inv_bayar_')) return handleInvoiceButton(interaction, 'bayar');
       if (customId.startsWith('invoice_settle_')) return handleInvoiceButton(interaction, 'settle');
       if (customId.startsWith('invoice_edit_')) return handleInvoiceButton(interaction, 'edit');
+      if (customId.startsWith('invoice_atur_')) return handleInvoiceButton(interaction, 'atur');
       if (customId.startsWith('invoice_add_')) return handleInvoiceButton(interaction, 'add');
       if (customId.startsWith('invoice_del_') || customId.startsWith('inv_del_')) return handleInvoiceButton(interaction, 'delete');
       if (customId.startsWith('mark_paid_page_')) return handleMarkPaidPage(interaction);

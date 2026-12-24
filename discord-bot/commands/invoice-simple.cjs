@@ -270,12 +270,13 @@ async function processInvoiceCreateModal(interaction) {
  * to answer (nitip). Throws when the card can't be posted, and then leaves no invoice behind.
  * Returns { invoice, rewards }.
  */
-async function createAndPostInvoice({ guild, channelId, creator, title, date, participants }) {
+async function createAndPostInvoice({ guild, channelId, creator, title, date, participants, source }) {
   // Reach the channel first: nothing has been written if this fails.
   const channel = await guild.channels.fetch(channelId);
   const { id } = createInvoice(guild.id, channelId, creator, title, date);
   let rewards = [];
   try {
+    if (source) require('../utils/invoice-db.cjs').updateDB((db) => { db.invoices[id].source = source; });
     const added = addParticipants(id, participants);
     if (!added.success) throw new Error(added.error);
     await matchParticipantsToGuild(added.invoice, guild);
@@ -588,6 +589,17 @@ function buildInvoiceButtons(invoiceId) {
  */
 function buildInvoiceComponents(invoiceId) {
   const base = (process.env.INVOICE_PUBLIC_URL || 'https://invoice.decka.my.id').replace(/\/+$/, '');
+  // Names and prices of a nitip bill were already checked before it was posted, so
+  // Edit, Add and Delete are rarely needed there: they sit behind one button.
+  if (getInvoice(invoiceId)?.source === 'nitip') {
+    const [pay, bayar] = buildInvoiceButtons(invoiceId).components;
+    return [new ActionRowBuilder().addComponents(
+      pay,
+      bayar,
+      new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(`${base}/invoice`).setLabel('Lihat di web').setEmoji('🌐'),
+      new ButtonBuilder().setCustomId(`invoice_atur_${invoiceId}`).setLabel('Atur').setEmoji('⚙️').setStyle(ButtonStyle.Secondary),
+    )];
+  }
   return [
     buildInvoiceButtons(invoiceId),
     new ActionRowBuilder().addComponents(
@@ -774,6 +786,7 @@ async function handleInvoiceButton(interaction, action) {
     else if (customId.startsWith('inv_bayar_')) invoiceId = customId.replace('inv_bayar_', '');
     else if (customId.startsWith('invoice_settle_')) invoiceId = customId.replace('invoice_settle_', '');
     else if (customId.startsWith('invoice_edit_')) invoiceId = customId.replace('invoice_edit_', '');
+    else if (customId.startsWith('invoice_atur_')) invoiceId = customId.replace('invoice_atur_', '');
     else if (customId.startsWith('invoice_add_')) invoiceId = customId.replace('invoice_add_', '');
     else if (customId.startsWith('invoice_del_')) invoiceId = customId.replace('invoice_del_', '');
     else if (customId.startsWith('inv_del_')) invoiceId = customId.replace('inv_del_', '');
@@ -797,7 +810,7 @@ async function handleInvoiceButton(interaction, action) {
     // Permission check:
     // - bayar: Anyone can use (to claim they've paid)
     // - pay, settle, edit, add, delete: Only creator
-    const actionsRequiringCreator = ['pay', 'settle', 'edit', 'add', 'delete'];
+    const actionsRequiringCreator = ['pay', 'settle', 'atur', 'edit', 'add', 'delete'];
     if (actionsRequiringCreator.includes(action) && invoice.creator.id !== interaction.user.id) {
       return interaction.reply({
         content: '❌ Hanya pembuat invoice yang bisa aksi ini.',
@@ -867,6 +880,18 @@ async function handleInvoiceButton(interaction, action) {
         ephemeral: true
       });
 
+    } else if (action === 'atur') {
+      const [, , edit, add] = buildInvoiceButtons(invoiceId).components;
+      return interaction.reply({
+        content: `⚙️ **Atur ${safeInvoiceTitle(invoice.title)}**\n**Edit** buat benerin nama atau nominal, **Add** buat nambah orang, **Delete** buat hapus tagihannya.`,
+        components: [new ActionRowBuilder().addComponents(
+          edit,
+          add.setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder().setCustomId(`invoice_del_${invoiceId}`).setLabel('Delete').setEmoji('🗑️').setStyle(ButtonStyle.Danger),
+        )],
+        ephemeral: true,
+      });
+
     } else if (action === 'edit') {
       const participants = invoice.participants || [];
       if (participants.length === 0) {
@@ -907,11 +932,17 @@ async function handleInvoiceButton(interaction, action) {
         });
       }
 
-      await interaction.update({
-        content: '🗑️ Invoice dihapus.',
-        embeds: [],
-        components: []
-      });
+      const gone = { content: '🗑️ Invoice dihapus.', embeds: [], components: [] };
+      await interaction.update(gone);
+      // Clicked in the private Atur panel: the update above only changed the panel, not the card.
+      if (invoice.messageId && interaction.message?.id !== invoice.messageId) {
+        try {
+          const channel = await interaction.client.channels.fetch(invoice.channelId);
+          await channel.messages.edit(invoice.messageId, gone);
+        } catch (e) { console.error(`[Invoice] card of deleted ${invoice.id} not updated:`, e.message); }
+      }
+      // Its nitip card links to this bill.
+      await require('./nitip.cjs').refreshBilledCard(interaction.client, invoice.id);
     }
   } catch (error) {
     console.error('[Invoice Button] Error:', error);

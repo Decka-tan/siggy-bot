@@ -409,3 +409,31 @@ test('the card shows what each stage needs, and billing works straight from it',
   fs.rmSync(path.join(dir, 'invoices.json'));
   assert.deepEqual(buttonsOf(nitip.cardPayload(N.getSession(sid))).map((b) => b.label), ['Atur']);
 });
+
+test('a nitip bill shows four buttons, the rest sits in a private panel; other bills stay as they were', async () => {
+  const { handleInvoiceButton, buildInvoiceComponents } = require('../commands/invoice-simple.cjs');
+  const { sid } = await open(['Ayam']);
+  await order(ANI, sid, 0, { m0: ['Paha'], o0: [] });
+  await act(OWNER, `ntp|close|${sid}`, { from: 'panel' });
+  await act(OWNER, `ntp|bill|${sid}`, { fields: { title: 'x', people: 'ani 15k Paha', extra: '' }, from: 'panel' });
+  const inv = invoiceDb.getInvoice(N.getSession(sid).invoiceId);
+  const names = (components) => buttonsOf({ components }).map((b) => b.label);
+  assert.deepEqual(names(sent.find((m) => m.id === inv.messageId).payload.components), ['Mark Paid', 'Bayar', 'Lihat di web', 'Atur']);
+  const typed = invoiceDb.createInvoice('1', '55', OWNER, 'manual', '2026-01-01');
+  assert.deepEqual(names(buildInvoiceComponents(typed.id)), ['Mark Paid', 'Bayar', 'Edit', 'Add', 'Lihat di web', 'Delete']);
+
+  const click = async (user, customId, action) => {
+    const out = {};
+    await handleInvoiceButton({ customId, user, client: w.client, guild: w.guild, message: { id: 'panel' }, reply: async (p) => { out.reply = p; }, update: async (p) => { out.update = p; } }, action);
+    return out;
+  };
+  assert.match((await click(ANI, `invoice_atur_${inv.id}`, 'atur')).reply.content, /pembuat/);
+  const panel = (await click(OWNER, `invoice_atur_${inv.id}`, 'atur')).reply;
+  assert.equal(panel.ephemeral, true);
+  assert.deepEqual(names(panel.components), ['Edit', 'Add', 'Delete']);
+  // Deleting from the panel also clears the public bill and the link on the nitip card.
+  await click(OWNER, buttonsOf(panel)[2].custom_id, 'delete');
+  assert.equal(invoiceDb.getInvoice(inv.id), null);
+  assert.match(cards.get(inv.messageId).content, /dihapus/);
+  assert.deepEqual(buttonsOf(cards.get('700')).map((b) => b.label), ['Atur']);
+});
