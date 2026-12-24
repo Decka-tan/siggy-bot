@@ -270,13 +270,12 @@ async function processInvoiceCreateModal(interaction) {
  * to answer (nitip). Throws when the card can't be posted, and then leaves no invoice behind.
  * Returns { invoice, rewards }.
  */
-async function createAndPostInvoice({ guild, channelId, creator, title, date, participants, source }) {
+async function createAndPostInvoice({ guild, channelId, creator, title, date, participants }) {
   // Reach the channel first: nothing has been written if this fails.
   const channel = await guild.channels.fetch(channelId);
   const { id } = createInvoice(guild.id, channelId, creator, title, date);
   let rewards = [];
   try {
-    if (source) require('../utils/invoice-db.cjs').updateDB((db) => { db.invoices[id].source = source; });
     const added = addParticipants(id, participants);
     if (!added.success) throw new Error(added.error);
     await matchParticipantsToGuild(added.invoice, guild);
@@ -555,66 +554,27 @@ function renderInvoiceEmbed(invoice) {
 }
 
 /**
- * Build invoice action buttons
- */
-function buildInvoiceButtons(invoiceId) {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`invoice_pay_${invoiceId}`)
-      .setLabel('Mark Paid')
-      .setEmoji('✅')
-      .setStyle(ButtonStyle.Success),
-    new ButtonBuilder()
-      .setCustomId(`invoice_bayar_${invoiceId}`)
-      .setLabel('Bayar')
-      .setEmoji('💵')
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`invoice_edit_${invoiceId}`)
-      .setLabel('Edit')
-      .setEmoji('✏️')
-      .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId(`invoice_add_${invoiceId}`)
-      .setLabel('Add')
-      .setEmoji('➕')
-      .setStyle(ButtonStyle.Primary)
-  );
-}
-
-/**
- * Every row under an invoice message. Settle All left the card (nobody used
- * it; its handler stays for cards drawn before). Delete sits on its own row,
- * away from the buttons people press every day.
+ * The buttons under an invoice message. Edit, Add and Delete are rarely needed,
+ * so they sit behind Atur (buildInvoiceManageRow). Settle All left the card
+ * (nobody used it); its handler stays for cards drawn before, like the others.
  */
 function buildInvoiceComponents(invoiceId) {
   const base = (process.env.INVOICE_PUBLIC_URL || 'https://invoice.decka.my.id').replace(/\/+$/, '');
-  // Names and prices of a nitip bill were already checked before it was posted, so
-  // Edit, Add and Delete are rarely needed there: they sit behind one button.
-  if (getInvoice(invoiceId)?.source === 'nitip') {
-    const [pay, bayar] = buildInvoiceButtons(invoiceId).components;
-    return [new ActionRowBuilder().addComponents(
-      pay,
-      bayar,
-      new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(`${base}/invoice`).setLabel('Lihat di web').setEmoji('🌐'),
-      new ButtonBuilder().setCustomId(`invoice_atur_${invoiceId}`).setLabel('Atur').setEmoji('⚙️').setStyle(ButtonStyle.Secondary),
-    )];
-  }
-  return [
-    buildInvoiceButtons(invoiceId),
-    new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setStyle(ButtonStyle.Link)
-        .setURL(`${base}/invoice`)
-        .setLabel('Lihat di web')
-        .setEmoji('🌐'),
-      new ButtonBuilder()
-        .setCustomId(`invoice_del_${invoiceId}`)
-        .setLabel('Delete')
-        .setEmoji('🗑️')
-        .setStyle(ButtonStyle.Danger)
-    ),
-  ];
+  return [new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`invoice_pay_${invoiceId}`).setLabel('Mark Paid').setEmoji('✅').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId(`invoice_bayar_${invoiceId}`).setLabel('Bayar').setEmoji('💵').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setURL(`${base}/invoice`).setLabel('Lihat di web').setEmoji('🌐').setStyle(ButtonStyle.Link),
+    new ButtonBuilder().setCustomId(`invoice_atur_${invoiceId}`).setLabel('Atur').setEmoji('⚙️').setStyle(ButtonStyle.Secondary),
+  )];
+}
+
+/** The private panel behind Atur. */
+function buildInvoiceManageRow(invoiceId) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`invoice_edit_${invoiceId}`).setLabel('Edit').setEmoji('✏️').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(`invoice_add_${invoiceId}`).setLabel('Add').setEmoji('➕').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(`invoice_del_${invoiceId}`).setLabel('Delete').setEmoji('🗑️').setStyle(ButtonStyle.Danger),
+  );
 }
 
 /**
@@ -881,14 +841,9 @@ async function handleInvoiceButton(interaction, action) {
       });
 
     } else if (action === 'atur') {
-      const [, , edit, add] = buildInvoiceButtons(invoiceId).components;
       return interaction.reply({
         content: `⚙️ **Atur ${safeInvoiceTitle(invoice.title)}**\n**Edit** buat benerin nama atau nominal, **Add** buat nambah orang, **Delete** buat hapus tagihannya.`,
-        components: [new ActionRowBuilder().addComponents(
-          edit,
-          add.setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId(`invoice_del_${invoiceId}`).setLabel('Delete').setEmoji('🗑️').setStyle(ButtonStyle.Danger),
-        )],
+        components: [buildInvoiceManageRow(invoiceId)],
         ephemeral: true,
       });
 
@@ -2035,7 +1990,6 @@ module.exports = {
   handleInvoiceMerge,
   handleFindDebtSelect,
   renderInvoiceEmbed,
-  buildInvoiceButtons,
   buildInvoiceComponents,
   handleInvoiceEditPick,
   handleInvoiceEditSubmit,

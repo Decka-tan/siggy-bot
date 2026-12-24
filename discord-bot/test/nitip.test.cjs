@@ -410,7 +410,7 @@ test('the card shows what each stage needs, and billing works straight from it',
   assert.deepEqual(buttonsOf(nitip.cardPayload(N.getSession(sid))).map((b) => b.label), ['Atur']);
 });
 
-test('a nitip bill shows four buttons, the rest sits in a private panel; other bills stay as they were', async () => {
+test('every bill shows four buttons, the rest sits in a private panel', async () => {
   const { handleInvoiceButton, buildInvoiceComponents } = require('../commands/invoice-simple.cjs');
   const { sid } = await open(['Ayam']);
   await order(ANI, sid, 0, { m0: ['Paha'], o0: [] });
@@ -420,7 +420,7 @@ test('a nitip bill shows four buttons, the rest sits in a private panel; other b
   const names = (components) => buttonsOf({ components }).map((b) => b.label);
   assert.deepEqual(names(sent.find((m) => m.id === inv.messageId).payload.components), ['Mark Paid', 'Bayar', 'Lihat di web', 'Atur']);
   const typed = invoiceDb.createInvoice('1', '55', OWNER, 'manual', '2026-01-01');
-  assert.deepEqual(names(buildInvoiceComponents(typed.id)), ['Mark Paid', 'Bayar', 'Edit', 'Add', 'Lihat di web', 'Delete']);
+  assert.deepEqual(names(buildInvoiceComponents(typed.id)), ['Mark Paid', 'Bayar', 'Lihat di web', 'Atur']);
 
   const click = async (user, customId, action) => {
     const out = {};

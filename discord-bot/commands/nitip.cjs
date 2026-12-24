@@ -536,7 +536,7 @@ async function submitBill(interaction, s) {
   try {
     const { invoice, rewards } = await require('./invoice-simple.cjs').createAndPostInvoice({
       guild: interaction.guild, channelId, creator: { id: interaction.user.id, username: interaction.user.username },
-      title: N.clean(draft.title) || 'Makan siang', date: N.wibDate(s.createdAt), participants: parsed.participants, source: 'nitip',
+      title: N.clean(draft.title) || 'Makan siang', date: N.wibDate(s.createdAt), participants: parsed.participants,
     });
     const done = N.finishBilling(s.id, invoice.id);
     await refreshCard(interaction.client, s.id);
