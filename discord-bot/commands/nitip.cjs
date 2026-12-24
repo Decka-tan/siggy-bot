@@ -27,12 +27,23 @@ const BANNER = {
 const bannerUrl = (status) => `https://raw.githubusercontent.com/Decka-tan/siggy-bot/main/discord-bot/assets/nitip/${status}.png`;
 const ICONS = [
   [/bakso|mie|bakmi|ramen|gacoan/i, '🍜'], [/geprek|ayam|chicken|baput|kuruyuk/i, '🍗'], [/kopi|nescafe|coffee|jiwa/i, '☕'],
-  [/mixue|es krim/i, '🍦'], [/\bteh\b|tea|tianlala|boba/i, '🧋'], [/ketoprak|gado/i, '🥗'], [/padang|warteg|nasi/i, '🍛'],
+  [/mixue|es krim/i, '🍦'], [/\bteh\b|tea|tianlala|boba/i, '🧋'], [/ketoprak|gado/i, '🥗'], [/padang|naspad|warteg|nasi/i, '🍛'],
 ];
 const icon = (place) => (ICONS.find(([re]) => re.test(place)) || [0, '🍱'])[1];
 const SEP = '~';            // between the two parts of a select value
 // Bills belong in this channel no matter where the order was opened.
 const INVOICE_CHANNEL = { '1455014277197860908': '1459522899932086420' };
+// Servers with their own places. No other server is offered these, and they are offered no others.
+// /nitip-menu lists every place, so their prices can still be edited.
+const GUILD_PLACES = {
+  '1296404516857708576': ['Naspad', 'Ayam Geprek'], // Kyou: Team Alpha Store
+};
+const OWNED_PLACES = new Set(Object.values(GUILD_PLACES).flat());
+function placesFor(guildId) {
+  const names = N.placeNames();
+  const own = GUILD_PLACES[guildId];
+  return own ? own.filter((n) => names.includes(n)) : names.filter((n) => !OWNED_PLACES.has(n));
+}
 
 const nitipCommands = [
   { name: 'nitip', description: 'Buka nitip makan: orang tinggal klik dan pilih menu' },
@@ -177,7 +188,7 @@ function refreshCard(client, sid) {
 
 // ---------- forms ----------
 function openModal(guildId) {
-  const names = N.placeNames().slice(0, N.SELECT_MAX);
+  const names = placesFor(guildId).slice(0, N.SELECT_MAX);
   const menus = N.readMenus();
   const modal = new ModalBuilder().setCustomId(id('open')).setTitle('Buka nitip');
   if (names.length) {
@@ -222,7 +233,7 @@ function orderModal(s, place, targetKey) {
 
 function setupModal(s) {
   const active = N.activePlaces(s).map((p) => p.name);
-  const names = [...new Set([...active, ...N.placeNames()])].slice(0, N.SELECT_MAX);
+  const names = [...new Set([...active, ...placesFor(s.guildId)])].slice(0, N.SELECT_MAX);
   const deadline = input('deadline').setRequired(false).setMaxLength(5).setPlaceholder('11:45');
   if (s.deadline && s.deadline > Date.now()) deadline.setValue(N.wibTime(s.deadline));
   return new ModalBuilder().setCustomId(id('setup', s.id)).setTitle('Ganti tempat atau jam').addLabelComponents(
@@ -422,7 +433,7 @@ const values = (interaction, field) => (interaction.fields.fields.has(field) ? i
 
 function placesFrom(interaction) {
   const picked = [...values(interaction, 'places')];
-  const known = N.placeNames();
+  const known = placesFor(interaction.guildId);
   for (const raw of (interaction.fields.getTextInputValue('other') || '').split(/[,\n]/)) {
     const name = N.cut(N.clean(raw), 45);
     if (!name) continue;

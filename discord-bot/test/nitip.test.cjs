@@ -483,3 +483,22 @@ test('every bill shows four buttons, the rest sits in a private panel', async ()
   assert.match(cards.get(inv.messageId).content, /dihapus/);
   assert.deepEqual(buttonsOf(cards.get('700')).map((b) => b.label), ['Atur']);
 });
+
+test('the Kyou server only picks from its own short list', async () => {
+  const item = { items: [{ name: 'Nasi', price: 10000 }], options: [] };
+  N.saveMenu('Naspad', item);
+  N.saveMenu('Ayam Geprek', item);
+  const offered = async (guildId) => {
+    let modal;
+    await nitip.handleNitip({ guildId, showModal: async (m) => { modal = m.toJSON(); } });
+    return modal.components[0].component.options.map((o) => o.value);
+  };
+  assert.deepEqual(await offered('1296404516857708576'), ['Naspad', 'Ayam Geprek']);
+  assert.deepEqual((await offered('1')).sort(), ['Ayam', 'Besar', 'Kopi']);
+
+  // The same list when the places are changed later.
+  const { sid } = await open(['Naspad']);
+  N.updateSession(sid, (s) => { s.guildId = '1296404516857708576'; return {}; });
+  const setup = await act(OWNER, `ntp|setupform|${sid}`, { from: 'panel' });
+  assert.deepEqual(setup.modal.components[0].component.options.map((o) => o.value), ['Naspad', 'Ayam Geprek']);
+});
