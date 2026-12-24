@@ -308,7 +308,7 @@ test('five minutes before closing the roles are pinged once, as a reply to the c
   assert.equal(sent.length, 0);
   at(4.9); await nitip.tick(w.client); await nitip.tick(w.client);
   assert.equal(sent.length, 1);
-  assert.match(sent[0].payload.content, /<@&55> nitipnya tutup <t:\d+:R>/);
+  assert.match(sent[0].payload.content, /<@&55> Ayam tutup <t:\d+:R>/);
   assert.deepEqual(sent[0].payload.allowedMentions, { roles: ['55'] });
   assert.equal(sent[0].payload.reply.messageReference, N.getSession(sid).messageId);
   // Moved to a later time: that deadline gets its own reminder. A card opened just now does not.
@@ -316,4 +316,15 @@ test('five minutes before closing the roles are pinged once, as a reply to the c
   assert.equal(sent.length, 2);
   at(4, 1); await nitip.tick(w.client);
   assert.equal(sent.length, 2);
+});
+
+test('two cards closing at the same time share one reminder', async () => {
+  const deadline = Date.now() + 4 * 60e3;
+  for (const place of ['Ayam', 'Kopi']) {
+    const { sid } = await open([place]);
+    N.updateSession(sid, (s) => { s.roles = ['55']; s.createdAt = Date.now() - 30 * 60e3; s.deadline = deadline; return {}; });
+  }
+  await nitip.tick(w.client);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].payload.content, /^<@&55> Ayam, Kopi tutup/);
 });

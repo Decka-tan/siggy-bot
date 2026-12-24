@@ -174,7 +174,7 @@ function openModal(guildId) {
   const roles = new RoleSelectMenuBuilder().setCustomId('roles').setRequired(false).setMinValues(0).setMaxValues(5).setPlaceholder('Gak manggil siapa-siapa');
   const last = N.readDB().roles[guildId] || [];
   if (last.length) roles.setDefaultRoles(last);
-  modal.addLabelComponents(label('Panggil siapa?', 'Role yang di-ping sekali pas dibuka').setRoleSelectMenuComponent(roles));
+  modal.addLabelComponents(label('Panggil siapa?', 'Di-ping pas dibuka, sama 5 menit sebelum tutup').setRoleSelectMenuComponent(roles));
   return modal;
 }
 
@@ -577,12 +577,21 @@ async function handleNitipInteraction(interaction) {
 
 /** Every minute: ping the roles again 5 minutes before closing, and close what is past its deadline. */
 async function tick(client) {
+  // Cards closing at the same time in one channel share one ping.
+  const batches = new Map();
   for (const s of N.remindDue()) {
+    const k = `${s.channelId}|${s.deadline}`;
+    batches.set(k, [...(batches.get(k) || []), s]);
+  }
+  for (const batch of batches.values()) {
+    const s = batch[0];
+    const roles = [...new Set(batch.flatMap((x) => x.roles))];
+    const places = batch.flatMap((x) => N.activePlaces(x).map((p) => md(p.name))).join(', ');
     try {
       const channel = await client.channels.fetch(s.channelId);
       await channel.send({
-        content: `${s.roles.map((r) => `<@&${r}>`).join(' ')} nitipnya tutup <t:${Math.floor(s.deadline / 1000)}:R>, yang belum pesen buruan!`,
-        allowedMentions: { roles: s.roles },
+        content: `${roles.map((r) => `<@&${r}>`).join(' ')} ${N.cut(places, 300)} tutup <t:${Math.floor(s.deadline / 1000)}:R>, yang belum pesen buruan!`,
+        allowedMentions: { roles },
         reply: { messageReference: s.messageId, failIfNotExists: false },
       });
     } catch (e) { console.error(`[Nitip] reminder ${s.id} failed:`, e.message); }
