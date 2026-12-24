@@ -239,6 +239,28 @@ function billModal(s) {
   );
 }
 
+/** Something ran out: what, what instead, and optionally for whom. One form per place. */
+function soldOutModal(s, place) {
+  const items = N.orderedItems(s, place.name).slice(0, N.SELECT_MAX);
+  const groups = N.menuGroups(N.getMenu(place.name), 2);
+  const who = N.people(s).filter((o) => o.lines.some((l) => l.place === place.name)).slice(0, N.SELECT_MAX);
+  const modal = new ModalBuilder().setCustomId(id('sold', s.id, place.index)).setTitle(N.cut(`Habis di ${place.name}`, 45));
+  modal.addLabelComponents(label('Apa yang habis?', 'Boleh lebih dari satu').setStringSelectMenuComponent(
+    new StringSelectMenuBuilder().setCustomId('gone').setPlaceholder('Pilih yang habis').setRequired(true).setMinValues(1).setMaxValues(items.length)
+      .addOptions(items.map((i) => ({ label: N.cut(i.name, 100), value: N.cut(i.name, 100), description: N.cut(i.who.join(', '), 100) })))));
+  groups.forEach((g, i) => modal.addLabelComponents(label(N.cut(groups.length > 1 ? `Ganti jadi: ${g.label}` : 'Ganti jadi', 45), i === 0 ? 'Harganya ikut menu' : null)
+    .setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId(`to${i}`).setPlaceholder('Pilih gantinya').setRequired(false).setMinValues(0).setMaxValues(1)
+      .addOptions(g.items.map((it) => ({ label: N.cut(it.name, 100), value: N.cut(it.name, 100), description: N.rp(it.price) }))))));
+  modal.addLabelComponents(
+    label(groups.length ? 'Atau tulis sendiri' : 'Ganti jadi', 'Gak ada gantinya? Tulis: hapus')
+      .setTextInputComponent(input('text').setRequired(false).setMaxLength(100).setPlaceholder('Ayam bakar 18k')),
+    label('Buat siapa?', 'Kosongin = semua yang mesen itu').setStringSelectMenuComponent(
+      new StringSelectMenuBuilder().setCustomId('who').setPlaceholder('Semua yang mesen').setRequired(false).setMinValues(0).setMaxValues(who.length)
+        .addOptions(who.map((o) => ({ label: N.cut(o.name, 100), value: o.key, description: N.cut(o.lines.filter((l) => l.place === place.name).map(N.lineText).join(', '), 100) })))),
+  );
+  return modal;
+}
+
 function menuModal(place) {
   const menu = place ? N.getMenu(place) : null;
   const body = input('body', TextInputStyle.Paragraph).setRequired(true).setMaxLength(4000)
@@ -297,7 +319,11 @@ function managePanel(s, note) {
     ].filter(Boolean).join('\n\n') || 'Pesenan orang bakal kejumlah di sini, tinggal dibaca pas mesen.', 4000));
 
   const rows = [];
-  if (all.length && s.status !== 'cancelled') rows.push(row(button(id('recap', s.id), 'Copy recap', ButtonStyle.Secondary, '📋')));
+  if (all.length && s.status !== 'cancelled') {
+    const tools = [button(id('recap', s.id), 'Copy recap', ButtonStyle.Secondary, '📋')];
+    if (s.status !== 'billed') tools.push(button(id('soldform', s.id), 'Ada yang habis', ButtonStyle.Secondary, '🚫'));
+    rows.push(row(...tools));
+  }
   if (s.status === 'billed') {
     embed.setFooter({ text: 'Udah jadi tagihan' });
     if (s.invoiceId && !require('../utils/invoice-db.cjs').getInvoice(s.invoiceId)) {
@@ -385,6 +411,22 @@ function placesFrom(interaction) {
   }
   return picked;
 }
+function submitSoldOut(interaction, s, [index]) {
+  const place = s.places[Number(index)];
+  const picked = [0, 1].flatMap((i) => values(interaction, `to${i}`));
+  const typed = (interaction.fields.getTextInputValue('text') || '').trim();
+  if (picked.length + (typed ? 1 : 0) !== 1) return refuse(interaction, 'Gantinya pilih satu aja: dari menu, atau tulis sendiri. Kalau gak ada gantinya, tulis `hapus`.');
+  const drop = /^hapus$/i.test(typed);
+  const to = drop ? null : N.replacementFor(place.name, picked[0], typed);
+  if (!drop && !to) return refuse(interaction, 'Gantinya gak kebaca, coba lagi.');
+  const gone = values(interaction, 'gone');
+  const r = N.swapItems(s.id, interaction.user.id, { place: place.name, gone, to, keys: values(interaction, 'who') });
+  if (r.error) return refuse(interaction, r.error);
+  const note = `**${md(gone.join(', '))}** ${to ? `diganti **${md(to.name)}** ${to.price == null ? '(harga nyusul)' : N.short(to.price)}` : 'dihapus'} buat ${r.changed.map(who).join(', ')}.`
+    + `\nTotal ${N.rp(r.before)}${r.before === r.after ? ', tetep' : ` jadi ${N.rp(r.after)}`}.`;
+  return Promise.resolve(show(interaction, managePanel(r.session, note))).then(() => refreshCard(interaction.client, s.id));
+}
+
 function deadlineFrom(interaction) {
   const raw = (interaction.fields.getTextInputValue('deadline') || '').trim();
   const at = raw ? N.parseDeadline(raw) : null;
@@ -565,6 +607,18 @@ async function handleNitipInteraction(interaction) {
       await show(interaction, managePanel(r.session, { close: 'Udah ditutup.', reopen: 'Dibuka lagi.', cancel: 'Dibatalin. Pesenannya masih kesimpen kalau mau dibuka lagi.' }[action]));
       return refreshCard(client, sid);
     }
+    case 'soldform': {
+      const places = N.activePlaces(s).filter((p) => N.orderedItems(s, p.name).length);
+      const no = N.mayEdit(s, me, me);
+      if (no || !places.length) return refuse(interaction, no || 'Belum ada yang pesen.');
+      const place = args[0] ? places.find((p) => p.index === Number(args[0])) : places.length === 1 && places[0];
+      if (place) return interaction.showModal(soldOutModal(s, place));
+      return show(interaction, {
+        content: '', ephemeral: true, embeds: [new EmbedBuilder().setColor(YELLOW).setTitle('Habisnya di mana?')],
+        components: [row(...places.map((p) => button(id('soldform', s.id, p.index), N.cut(p.name, 80), ButtonStyle.Secondary)))],
+      });
+    }
+    case 'sold': return submitSoldOut(interaction, s, args);
     case 'people': return show(interaction, peoplePanel(s));
     case 'pick': case 'pickhad': case 'pickpast': {
       let key = interaction.values[0];

@@ -350,3 +350,40 @@ test('recap for the seller: said the way they expect, sambel only on the chicken
   await act(OWNER, `ntp|close|${sid}`, { from: 'panel' });
   assert.ok(buttonsOf(cards.get('700')).some((b) => b.label === 'Copy recap'));
 });
+
+test('sold out: swap for everyone, for one person, typed, or dropped', async () => {
+  const { menu } = N.textToMenu('# Nasi geprek\nPaha Atas 15k\nDada 16k\nSayap 16k\n# Ala carte\nSayap aja 11k\nEs Teh 5k\n? Jenis sambel [paha, dada, sayap]: Bawang, Ijo');
+  N.saveMenu('Bunkan', menu);
+  const { sid } = await open(['Bunkan']);
+  await order(ANI, sid, 0, { m0: ['Dada'], m1: ['Es Teh'], o0: ['Ijo'] });
+  await order(BUDI, sid, 0, { m0: ['Paha Atas'], m1: [], o0: ['Bawang'], text: 'pedes' });
+  await order(OWNER, sid, 0, { m0: ['Paha Atas'], m1: [], o0: ['Bawang'] });
+  await act(OWNER, `ntp|close|${sid}`, { from: 'panel' });
+  const sold = (fields, user = OWNER) => act(user, `ntp|sold|${sid}|0`, { fields: { gone: [], to0: [], to1: [], who: [], text: '', ...fields }, from: 'panel' });
+  const has = (u) => N.linesOf(N.getSession(sid), N.findOrder(N.getSession(sid), u.id)).map((l) => `${N.lineText(l)} ${l.price}`);
+
+  assert.match((await act(ANI, `ntp|soldform|${sid}`)).replies[0].content, /Cuma|cuma/);
+  const form = (await act(OWNER, `ntp|soldform|${sid}`, { from: 'panel' })).modal;
+  assert.deepEqual(form.components[0].component.options.map((x) => [x.label, x.description]), [['Dada', 'ani'], ['Es Teh', 'ani'], ['Paha Atas', 'budi, owner']]);
+  // One person gets something else first, the rest follow in one go.
+  await sold({ gone: ['Paha Atas'], to1: ['Sayap aja'], who: [BUDI.id] });
+  assert.deepEqual(has(BUDI), ['Sayap aja (Bawang, pedes) 11000']);
+  const out = await sold({ gone: ['Paha Atas', 'Dada'], to0: ['Sayap'] });
+  assert.deepEqual(has(ANI), ['Es Teh 5000', 'Sayap (Ijo) 16000'].sort((a, b) => has(ANI).indexOf(a) - has(ANI).indexOf(b)));
+  assert.deepEqual(has(OWNER), ['Sayap (Bawang) 16000']);
+  assert.match(textOf(out.updates[0]), /Total Rp 47\.000 jadi Rp 48\.000/);
+  assert.match(textOf(cards.get('700')), /Rp 48\.000/);
+
+  assert.match((await sold({ gone: ['Sayap'], to0: ['Sayap'] })).replies[0].content, /yang habis/);
+  assert.match((await sold({ gone: ['Sayap'] })).replies[0].content, /pilih satu/);
+  assert.match((await sold({ gone: ['Sayap'], to0: ['Dada'], text: 'x 5k' })).replies[0].content, /pilih satu/);
+  await sold({ gone: ['Es Teh'], text: 'hapus' });
+  assert.deepEqual(has(ANI), ['Sayap (Ijo) 16000']);
+  await sold({ gone: ['Sayap'], text: 'Ayam bakar 18k', who: [ANI.id] });
+  assert.deepEqual(has(ANI), ['Ayam bakar 18000']);
+  assert.deepEqual(has(OWNER), ['Sayap (Bawang) 16000']);
+  // What they really wanted is still their "last order".
+  assert.equal(N.lastOrder(N.getSession(sid), { userId: OWNER.id, name: 'owner' })[0].name, 'Paha Atas');
+  assert.ok((await sold({ gone: ['Sayap'], to0: ['Dada'] }, ANI)).replies[0]);
+  assert.deepEqual(has(OWNER), ['Sayap (Bawang) 16000']);
+});

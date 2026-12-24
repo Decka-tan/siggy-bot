@@ -337,6 +337,62 @@ function regulars(invoices, guildId, idOf, now = Date.now()) {
 /** Has anyone ordered from one of these places before? */
 const hasHistory = (places) => Object.values(readDB().history).some((h) => places.some((p) => h[p]));
 
+/** What was ordered at one place: [{ name, who: [names] }], in the order it came in. */
+function orderedItems(s, place) {
+  const items = new Map();
+  for (const o of people(s)) for (const l of o.lines.filter((x) => x.place === place)) {
+    const k = l.name.toLowerCase();
+    if (!items.has(k)) items.set(k, { name: l.name, who: [] });
+    if (!items.get(k).who.includes(o.name)) items.get(k).who.push(o.name);
+  }
+  return [...items.values()];
+}
+
+/** What a sold-out item becomes: a menu item, or typed text that takes the menu's price if it is on there. */
+function replacementFor(place, picked, typed) {
+  const menu = getMenu(place);
+  const onMenu = (name) => menu?.items.find((i) => i.name.toLowerCase() === name.toLowerCase());
+  if (picked) return onMenu(picked) || null;
+  const t = splitPrice(typed);
+  if (!t.name) return null;
+  const known = onMenu(t.name);
+  return { name: known ? known.name : t.name, price: t.price ?? known?.price ?? null };
+}
+
+/**
+ * Sold out: turn `gone` items into `to`, or drop them when `to` is null. Only for `keys` when given.
+ * Quantity, note and the options that still fit stay. "Last order" keeps what the person really wanted.
+ */
+function swapItems(id, actorId, { place, gone, to, keys = [] }) {
+  return updateSession(id, (s) => {
+    if (actorId !== s.creator.id) return { error: 'Cuma yang buka nitip yang bisa.' };
+    const no = mayEdit(s, actorId, actorId);
+    if (no) return { error: no };
+    const names = gone.map((g) => g.toLowerCase());
+    if (to && names.includes(to.name.toLowerCase())) return { error: `**${to.name}** itu yang habis, pilih gantinya yang lain.` };
+    const menu = getMenu(place);
+    const before = total(s);
+    const changed = [];
+    for (const o of s.orders) {
+      if (keys.length && !keys.includes(o.key)) continue;
+      const hit = (l) => l.place === place && names.includes(l.name.toLowerCase());
+      if (!o.lines.some(hit)) continue;
+      const lines = o.lines;
+      o.lines = [];
+      for (const l of lines) {
+        if (!hit(l)) mergeInto(o, [l]);
+        else if (to) {
+          const opts = l.opts.filter((c) => { const x = menu?.options?.find((q) => q.choices.includes(c)); return !x || optionFits(x, to); });
+          mergeInto(o, [{ ...l, name: to.name, price: to.price, opts }]);
+        }
+      }
+      changed.push(o);
+    }
+    if (!changed.length) return { error: 'Gak ada yang mesen itu. Cek lagi orangnya.' };
+    return { changed, before, after: total(s) };
+  });
+}
+
 /** Same as last time, at today's prices. Never doubles an order that is already there. */
 function repeatLast(id, actorId, who) {
   return updateSession(id, (s, db) => {
@@ -564,6 +620,6 @@ module.exports = {
   readMenus, getMenu, placeNames, menuGroups, menuToText, textToMenu, saveMenu,
   cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
   createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
-  linesFromForm, addLines, removeLine, hasHistory, lastOrder, regulars, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, closeDue, sellerRecap,
+  linesFromForm, addLines, removeLine, hasHistory, lastOrder, regulars, orderedItems, replacementFor, swapItems, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, closeDue, sellerRecap,
   shoppingList, shoppingText, billNames, billText, parseBill, claimBilling, finishBilling, releaseBilling,
 };
