@@ -100,6 +100,12 @@ const CONFIG = {
 // Guild IDs allowed to use invoice commands
 const INVOICE_GUILD_IDS = ['1455014277197860908', '1164825060440281128'];
 
+// Guilds that only get some of those commands, and only in one channel.
+const LIMITED_GUILDS = {
+  // Kyou: Team Alpha Store, #pesen-naspad
+  '1296404516857708576': { channelId: '1392359927418327060', commands: ['invoice-create', 'nitip'] },
+};
+
 // ============ COOLDOWN ============
 // Cooldown settings (milliseconds)
 const COOLDOWN_DURATION = 3000; // 3 seconds per user
@@ -265,7 +271,7 @@ async function registerCommands() {
   );
   const signature = require('crypto')
     .createHash('sha256')
-    .update(JSON.stringify({ commands, invoiceAndPaymentCommands, guildId: CONFIG.guildId }))
+    .update(JSON.stringify({ commands, invoiceAndPaymentCommands, guildId: CONFIG.guildId, limited: LIMITED_GUILDS }))
     .digest('hex');
 
   if (process.env.FORCE_COMMAND_SYNC !== 'true') {
@@ -310,6 +316,15 @@ async function registerCommands() {
           { body }
         );
         console.log(`✅ ${FULL_COMMAND_GUILD_IDS.has(guildId) ? 'Full + invoice' : 'Invoice/payment'} commands registered to guild: ${guildId}`);
+      } catch (error) {
+        console.error(`❌ Failed to register commands to guild ${guildId}:`, error.message);
+      }
+    }
+    for (const [guildId, limit] of Object.entries(LIMITED_GUILDS)) {
+      try {
+        const body = invoiceAndPaymentCommands.filter((c) => limit.commands.includes(c.name));
+        await rest.put(Routes.applicationGuildCommands(CONFIG.clientId, guildId), { body });
+        console.log(`✅ ${body.map((c) => `/${c.name}`).join(', ')} registered to guild: ${guildId}`);
       } catch (error) {
         console.error(`❌ Failed to register commands to guild ${guildId}:`, error.message);
       }
@@ -511,6 +526,11 @@ client.on('interactionCreate', async (interaction) => {
       const userId = interaction.user.id;
       const channelId = interaction.channelId;
       const guildId = interaction.guildId;
+
+      const limit = LIMITED_GUILDS[guildId];
+      if (limit?.commands.includes(commandName) && channelId !== limit.channelId) {
+        return interaction.reply({ content: `\`/${commandName}\` cuma bisa dipakai di <#${limit.channelId}>.`, ephemeral: true });
+      }
 
       // Check cooldown
       const remainingCooldown = checkCooldown(userId, commandName);
