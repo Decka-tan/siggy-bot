@@ -78,6 +78,12 @@ function statusLine(s) {
   return `Tutup <t:${t}:t>, <t:${t}:R>`;
 }
 
+/** Link to the posted bill, or null when it was deleted since. */
+function billUrl(s) {
+  const inv = s.invoiceId && require('../utils/invoice-db.cjs').getInvoice(s.invoiceId);
+  return inv?.messageId ? `https://discord.com/channels/${inv.guildId}/${inv.channelId}/${inv.messageId}` : null;
+}
+
 /** A taste of the menu, shown until someone orders there. */
 function menuTeaser(place) {
   const items = N.getMenu(place)?.items || [];
@@ -115,10 +121,18 @@ function cardComponents(s) {
     }
   }
 
-  // Green is only for ordering; these stay quiet.
+  // Up front: what the current stage needs. Only its main step is green, the rest stays quiet.
   if (open && N.hasHistory(places.map((p) => p.name))) box.addActionRowComponents(row(button(id('again', s.id), 'Ulang pesenan terakhir', ButtonStyle.Secondary, '🔁')));
   const buttons = open ? [button(id('people', s.id), 'Pesenin orang', ButtonStyle.Secondary, '👥')] : [];
-  if (s.status === 'closed' && all.length) buttons.push(button(id('recap', s.id), 'Copy recap', ButtonStyle.Secondary, '📋'));
+  if (s.status === 'closed' && all.length) {
+    box.addActionRowComponents(row(
+      button(id('billform', s.id), 'Jadiin tagihan', ButtonStyle.Success, '🧾'),
+      button(id('recap', s.id), 'Copy recap', ButtonStyle.Secondary, '📋'),
+    ));
+    buttons.push(button(id('soldform', s.id), 'Ada yang habis', ButtonStyle.Secondary, '🚫'));
+  }
+  const bill = s.status === 'billed' && billUrl(s);
+  if (bill) buttons.push(new ButtonBuilder().setURL(bill).setLabel('Lihat tagihan').setStyle(ButtonStyle.Link).setEmoji('🧾'));
   buttons.push(button(id('manage', s.id), 'Atur', ButtonStyle.Secondary, '⚙️'));
   box.addActionRowComponents(row(...buttons));
   return [box];

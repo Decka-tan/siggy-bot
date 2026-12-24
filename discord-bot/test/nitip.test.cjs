@@ -387,3 +387,25 @@ test('sold out: swap for everyone, for one person, typed, or dropped', async () 
   assert.ok((await sold({ gone: ['Sayap'], to0: ['Dada'] }, ANI)).replies[0]);
   assert.deepEqual(has(OWNER), ['Sayap (Bawang) 16000']);
 });
+
+test('the card shows what each stage needs, and billing works straight from it', async () => {
+  const { sid } = await open(['Ayam']);
+  const labels = () => buttonsOf(cards.get('700')).map((b) => b.label);
+  await order(ANI, sid, 0, { m0: ['Paha'], o0: [] });
+  assert.ok(!labels().includes('Jadiin tagihan'));
+  await act(OWNER, `ntp|close|${sid}`, { from: 'panel' });
+  assert.deepEqual(labels(), ['Jadiin tagihan', 'Copy recap', 'Ada yang habis', 'Atur']);
+
+  assert.match((await act(ANI, `ntp|billform|${sid}`)).replies[0].content, /cuma buat/);
+  assert.ok((await act(OWNER, `ntp|soldform|${sid}`)).modal);
+  const form = (await act(OWNER, `ntp|billform|${sid}`)).modal;
+  const val = (k) => form.components.map((c) => c.component).find((c) => c.custom_id === k).value;
+  await act(OWNER, `ntp|bill|${sid}`, { fields: { title: val('title'), people: val('people'), extra: '' } });
+  assert.equal(N.getSession(sid).status, 'billed');
+  assert.deepEqual(labels(), ['Lihat tagihan', 'Atur']);
+  const inv = invoiceDb.getInvoice(N.getSession(sid).invoiceId);
+  assert.equal(buttonsOf(cards.get('700'))[0].url, `https://discord.com/channels/1/${inv.channelId}/${inv.messageId}`);
+  // A deleted bill leaves no dead link behind.
+  fs.rmSync(path.join(dir, 'invoices.json'));
+  assert.deepEqual(buttonsOf(nitip.cardPayload(N.getSession(sid))).map((b) => b.label), ['Atur']);
+});
