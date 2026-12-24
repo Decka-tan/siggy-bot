@@ -1,7 +1,8 @@
 /**
  * NITIP: group food orders. State, menus and sums; no Discord calls in here.
  *
- * data/nitip.json       { sessions: { <id>: session }, history: { <userId>: { <place>: lines } }, roles: { <guildId>: [ids] } }
+ * data/nitip.json       { sessions: { <id>: session }, history: { <userId>: { <place>: lines } }, roles: { <guildId>: [ids] },
+ *                         people: { <guildId>: [{ userId, name }] } }   people always offered in that server
  * data/food-menus.json  { "<Place>": { items: [{ name, price, category? }], options: [{ name, choices }] } }
  *
  * session: { id, guildId, channelId, messageId, creator: { id, username }, status, deadline, invoiceId,
@@ -37,7 +38,7 @@ function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   writeFileAtomic(file, JSON.stringify(data, null, 2));
 }
-const readDB = () => ({ sessions: {}, history: {}, roles: {}, ...readJson(dbFile(), {}) });
+const readDB = () => ({ sessions: {}, history: {}, roles: {}, people: {}, ...readJson(dbFile(), {}) });
 
 /** Read, change and save in one locked step. Returns what the mutator returns. */
 function update(mutator) {
@@ -332,6 +333,13 @@ function regulars(invoices, guildId, idOf, now = Date.now()) {
     }
   }
   return [...seen.values()].sort((a, b) => b.n - a.n || b.at - a.at).map(({ userId, name }) => ({ userId, name }));
+}
+
+/** Who can be ordered for: this server's saved people, then everyone else from its past bills. */
+function choices(invoices, guildId, idOf) {
+  const saved = readDB().people[guildId] || [];
+  const known = new Set(saved.map((p) => p.userId));
+  return [...saved, ...regulars(invoices, guildId, idOf).filter((p) => !known.has(p.userId))];
 }
 
 /** Has anyone ordered from one of these places before? */
@@ -644,6 +652,6 @@ module.exports = {
   readMenus, getMenu, placeNames, menuGroups, menuToText, textToMenu, saveMenu,
   cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
   createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
-  linesFromForm, addLines, removeLine, hasHistory, lastOrder, regulars, orderedItems, replacementFor, swapItems, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, setReminder, staleReminders, clearReminder, closeDue, sellerRecap,
+  linesFromForm, addLines, removeLine, hasHistory, lastOrder, regulars, choices, orderedItems, replacementFor, swapItems, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, setReminder, staleReminders, clearReminder, closeDue, sellerRecap,
   shoppingList, shoppingText, billNames, billText, parseBill, claimBilling, finishBilling, releaseBilling,
 };

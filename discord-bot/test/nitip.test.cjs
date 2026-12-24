@@ -502,3 +502,22 @@ test('the Kyou server only picks from its own short list', async () => {
   const setup = await act(OWNER, `ntp|setupform|${sid}`, { from: 'panel' });
   assert.deepEqual(setup.modal.components[0].component.options.map((o) => o.value), ['Naspad', 'Ayam Geprek']);
 });
+
+test('saved people can be picked before the server has any bill, and only once after', async () => {
+  const { sid } = await open(['Ayam']);
+  const db = N.readDB();
+  db.people = { 1: [{ userId: OWNER.id, name: 'Bos' }, { userId: BUDI.id, name: 'Budi' }, { userId: ANI.id, name: 'Ani' }], 2: [{ userId: '9', name: 'Other server' }] };
+  fs.writeFileSync(process.env.NITIP_DB_PATH, JSON.stringify(db));
+  const names = async () => json((await act(OWNER, `ntp|people|${sid}`)).replies[0].components)[0].components[0].options;
+  const options = await names();
+  assert.deepEqual(options.map((x) => x.label), ['Budi', 'Ani']); // the opener orders on the card
+
+  const past = invoiceDb.createInvoice('1', '55', OWNER, 'Lama', '2026-01-01');
+  invoiceDb.addParticipants(past.id, [{ userId: BUDI.id, username: 'budi_handle', amount: 15000 }, { username: 'Pak Joko', amount: 15000 }]);
+  assert.deepEqual((await names()).map((x) => x.label), ['Budi', 'Ani', 'Pak Joko']);
+
+  const form = (await act(OWNER, `ntp|pickpast|${sid}`, { values: [options[0].value], from: 'panel' })).modal;
+  await order(OWNER, sid, 0, { m0: ['Paha'], o0: [] }, form.custom_id.split('|')[4], 'panel');
+  assert.equal(N.billNames(N.getSession(sid))[0].userId, BUDI.id);
+  assert.equal(N.readDB().people['1'].length, 3);
+});

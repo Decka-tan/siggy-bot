@@ -394,13 +394,13 @@ function recapMessages(s) {
   });
 }
 
-/** Who to order for: people who already ordered, then the regulars from past bills. */
+/** Who to order for: people who already ordered, then the saved people and the regulars from past bills. */
 function peoplePanel(s) {
   const { readDB } = require('../utils/invoice-db.cjs');
   const { getDiscordIdByName } = require('../utils/payment-db.cjs');
   const had = N.people(s);
   const taken = (p) => p.userId === s.creator.id || had.some((o) => (p.userId ? o.userId === p.userId : o.name.toLowerCase() === p.name.toLowerCase()));
-  const past = N.regulars(Object.values(readDB().invoices), s.guildId, getDiscordIdByName).filter((p) => !taken(p));
+  const past = N.choices(Object.values(readDB().invoices), s.guildId, getDiscordIdByName).filter((p) => !taken(p));
   const option = (name, value, lines) => ({ label: N.cut(name, 100), value: N.cut(value, 100), ...(lines.length ? { description: N.cut(lines.map(N.lineText).join(', '), 100) } : {}) });
 
   const rows = [];
