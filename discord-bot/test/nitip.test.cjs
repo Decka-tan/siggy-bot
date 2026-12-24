@@ -298,3 +298,22 @@ test('someone who is not in the server: picked from past bills, repeated the nex
   assert.equal(N.total(N.getSession(day2.sid)), 30000);
   assert.match((await act(ANI, `ntp|again|${day2.sid}|${BUDI.id}`)).replies[0].content, /Cuma yang buka/);
 });
+
+test('five minutes before closing the roles are pinged once, as a reply to the card', async () => {
+  const { sid } = await open(['Ayam']);
+  const at = (min, ageMin = 30) => N.updateSession(sid, (s) => {
+    s.roles = ['55']; s.createdAt = Date.now() - ageMin * 60e3; s.deadline = Date.now() + min * 60e3; return {};
+  });
+  at(6); await nitip.tick(w.client);
+  assert.equal(sent.length, 0);
+  at(4.9); await nitip.tick(w.client); await nitip.tick(w.client);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].payload.content, /<@&55> nitipnya tutup <t:\d+:R>/);
+  assert.deepEqual(sent[0].payload.allowedMentions, { roles: ['55'] });
+  assert.equal(sent[0].payload.reply.messageReference, N.getSession(sid).messageId);
+  // Moved to a later time: that deadline gets its own reminder. A card opened just now does not.
+  at(4.5); await nitip.tick(w.client);
+  assert.equal(sent.length, 2);
+  at(4, 1); await nitip.tick(w.client);
+  assert.equal(sent.length, 2);
+});

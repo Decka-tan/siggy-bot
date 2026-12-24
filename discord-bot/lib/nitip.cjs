@@ -395,6 +395,20 @@ function setPlaces(id, actorId, names, deadline) {
   });
 }
 
+const REMIND_MS = 5 * 60e3;
+
+/**
+ * Sessions about to close whose roles should be pinged again, each at most once per deadline.
+ * One that opened less than 10 minutes before its deadline is skipped: its first ping is still fresh.
+ */
+function remindDue(now = Date.now()) {
+  const due = (s) => s && s.status === 'open' && s.messageId && s.roles?.length && s.deadline > now
+    && s.deadline - now <= REMIND_MS && s.deadline - s.createdAt >= 2 * REMIND_MS && s.remindedFor !== s.deadline;
+  const ids = Object.values(readDB().sessions).filter(due).map((s) => s.id);
+  if (!ids.length) return [];
+  return update((db) => ids.map((i) => db.sessions[i]).filter(due).map((s) => { s.remindedFor = s.deadline; return s; }));
+}
+
 /** Close everything whose deadline passed. Returns the sessions just closed. */
 function closeDue(now = Date.now()) {
   const due = Object.values(readDB().sessions).filter((s) => s.status === 'open' && s.deadline && s.deadline <= now);
@@ -505,6 +519,6 @@ module.exports = {
   readMenus, getMenu, placeNames, menuGroups, menuToText, textToMenu, saveMenu,
   cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
   createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
-  linesFromForm, addLines, removeLine, hasHistory, lastOrder, regulars, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, closeDue,
+  linesFromForm, addLines, removeLine, hasHistory, lastOrder, regulars, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, closeDue,
   shoppingList, shoppingText, billNames, billText, parseBill, claimBilling, finishBilling, releaseBilling,
 };

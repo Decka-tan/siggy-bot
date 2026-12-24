@@ -575,8 +575,18 @@ async function handleNitipInteraction(interaction) {
   }
 }
 
-/** Every minute: close what is past its deadline and tell whoever opened it. */
+/** Every minute: ping the roles again 5 minutes before closing, and close what is past its deadline. */
 async function tick(client) {
+  for (const s of N.remindDue()) {
+    try {
+      const channel = await client.channels.fetch(s.channelId);
+      await channel.send({
+        content: `${s.roles.map((r) => `<@&${r}>`).join(' ')} nitipnya tutup <t:${Math.floor(s.deadline / 1000)}:R>, yang belum pesen buruan!`,
+        allowedMentions: { roles: s.roles },
+        reply: { messageReference: s.messageId, failIfNotExists: false },
+      });
+    } catch (e) { console.error(`[Nitip] reminder ${s.id} failed:`, e.message); }
+  }
   for (const s of N.closeDue()) {
     await refreshCard(client, s.id);
     try {
