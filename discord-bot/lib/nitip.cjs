@@ -81,14 +81,17 @@ function placeNames() {
 function menuGroups(menu, slots) {
   const items = menu?.items || [];
   if (!items.length) return [];
-  if (items.length <= SELECT_MAX) return [{ label: 'Menu', items }];
-
   const byCat = new Map();
   for (const it of items) {
     const c = it.category || 'Lainnya';
     if (!byCat.has(c)) byCat.set(c, []);
     byCat.get(c).push(it);
   }
+  // A select per category when they all fit, so a short list isn't buried in a long one.
+  if (byCat.size > 1 && byCat.size <= slots && [...byCat.values()].every((l) => l.length <= SELECT_MAX)) {
+    return [...byCat].map(([c, list]) => ({ label: cut(c, 45), items: list }));
+  }
+  if (items.length <= SELECT_MAX) return [{ label: 'Menu', items }];
   const groups = [];
   for (const [cat, list] of byCat) {
     for (let i = 0; i < list.length; i += SELECT_MAX) {
@@ -115,7 +118,7 @@ function menuToText(menu) {
     if ((it.category || null) !== cat) { cat = it.category || null; out.push(`# ${cat || 'Lainnya'}`); }
     out.push(`${it.name} ${short(it.price)}`);
   }
-  for (const o of menu?.options || []) out.push(`? ${o.name}: ${o.choices.join(', ')}`);
+  for (const o of menu?.options || []) out.push(`? ${o.name}${o.only?.length ? ` [${o.only.join(', ')}]` : ''}: ${o.choices.join(', ')}`);
   return out.join('\n');
 }
 
@@ -128,10 +131,11 @@ function textToMenu(text) {
   for (const line of String(text || '').split('\n').map((l) => l.trim()).filter(Boolean)) {
     if (line.startsWith('#')) { category = cut(clean(line.slice(1)), 40) || null; continue; }
     if (line.startsWith('?')) {
-      const m = /^\?\s*([^:]+):\s*(.+)$/.exec(line);
-      const choices = m ? [...new Set(m[2].split(',').map((c) => cut(clean(c), 60)).filter(Boolean))] : [];
+      const m = /^\?\s*([^:[]+?)\s*(?:\[([^\]]*)\]\s*)?:\s*(.+)$/.exec(line);
+      const only = (m?.[2] || '').split(',').map((c) => cut(clean(c), 40)).filter(Boolean);
+      const choices = m ? [...new Set(m[3].split(',').map((c) => cut(clean(c), 60)).filter(Boolean))] : [];
       if (choices.length < 2 || choices.length > SELECT_MAX) bad.push(line);
-      else options.push({ name: cut(clean(m[1]), 45), required: false, choices });
+      else options.push({ name: cut(clean(m[1]), 45), required: false, choices, ...(only.length ? { only } : {}) });
       continue;
     }
     const { name, price } = splitPrice(line);
@@ -223,6 +227,17 @@ function mayEdit(s, userId, key) {
   return null;
 }
 
+/** Does this option go with this item? `only` lists words from the names it belongs to (geprek, penyet). */
+const optionFits = (o, item) => !o.only?.length || o.only.some((w) => item.name.toLowerCase().includes(w.toLowerCase()));
+
+/** The chosen options that belong to one item. If none of the picked items takes an option, it was meant for all. */
+function optsFor(menu, item, items, opts) {
+  return opts.filter((c) => {
+    const o = menu?.options?.find((x) => x.choices.includes(c));
+    return !o || optionFits(o, item) || !items.some((i) => optionFits(o, i));
+  });
+}
+
 /**
  * Lines from one submitted form. Picked menu items get the options and the text as a note;
  * with nothing picked, each line of the text is an order by itself ("es teh 5k").
@@ -232,7 +247,7 @@ function linesFromForm({ place, picked = [], opts = [], text = '' }) {
   const items = picked.map((name) => menu?.items.find((i) => i.name === name)).filter(Boolean);
   if (items.length) {
     const note = cut(clean(text), 100);
-    return items.map((i) => ({ place, name: i.name, price: i.price, qty: 1, opts, note }));
+    return items.map((i) => ({ place, name: i.name, price: i.price, qty: 1, opts: optsFor(menu, i, items, opts), note }));
   }
   return String(text).split('\n').map((t) => splitPrice(t)).filter((t) => t.name)
     .slice(0, 10).map((t) => {
@@ -438,6 +453,36 @@ function shoppingList(s) {
 const shoppingText = (s) => shoppingList(s)
   .map((p) => `${p.place}\n${p.rows.map((r) => `${r.qty}x ${r.text}`).join('\n')}`).join('\n\n');
 
+/** Dicampur -> CAMPUR, Bawang (of "Jenis sambel") -> Sambel Bawang: how it is said to the seller. */
+function sayOption(menu, choice) {
+  const how = /^di(campur|pisah)$/i.exec(choice);
+  if (how) return how[1].toUpperCase();
+  const kind = /^jenis\s+(.+)$/i.exec(menu?.options?.find((o) => o.choices.includes(choice))?.name || '');
+  if (!kind || choice.toLowerCase().includes(kind[1].toLowerCase())) return choice;
+  return `${kind[1][0].toUpperCase()}${kind[1].slice(1)} ${choice}`;
+}
+
+/** What to read out or send to each seller, no names: [{ place, qty, total, missing, text }]. Menu order. */
+function sellerRecap(s) {
+  return activePlaces(s).map((p) => {
+    const menu = getMenu(p.name);
+    const lines = people(s).flatMap((o) => o.lines.filter((l) => l.place === p.name));
+    const rows = new Map();
+    for (const l of lines) {
+      const say = [l.name, ...l.opts.map((c) => sayOption(menu, c))].join(' ') + (l.note ? ` (${l.note})` : '');
+      const at = menu?.items.findIndex((i) => i.name === l.name) ?? -1;
+      const row = rows.get(say.toLowerCase()) || { say, qty: 0, at: at < 0 ? 999 : at };
+      row.qty += l.qty;
+      rows.set(say.toLowerCase(), row);
+    }
+    const sorted = [...rows.values()].sort((a, b) => a.at - b.at || a.say.localeCompare(b.say));
+    return {
+      place: p.name, qty: sorted.reduce((t, r) => t + r.qty, 0), total: sum(lines), missing: unpriced(lines),
+      text: sorted.map((r) => `${r.qty}x ${r.say}`).join('\n\n'),
+    };
+  }).filter((p) => p.qty);
+}
+
 // ---------- billing ----------
 /** One name per person for the bill form; two people with the same name get a number. */
 function billNames(s, nameOf = (o) => o.name) {
@@ -519,6 +564,6 @@ module.exports = {
   readMenus, getMenu, placeNames, menuGroups, menuToText, textToMenu, saveMenu,
   cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
   createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
-  linesFromForm, addLines, removeLine, hasHistory, lastOrder, regulars, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, closeDue,
+  linesFromForm, addLines, removeLine, hasHistory, lastOrder, regulars, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, closeDue, sellerRecap,
   shoppingList, shoppingText, billNames, billText, parseBill, claimBilling, finishBilling, releaseBilling,
 };

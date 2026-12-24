@@ -328,3 +328,25 @@ test('two cards closing at the same time share one reminder', async () => {
   assert.equal(sent.length, 1);
   assert.match(sent[0].payload.content, /^<@&55> Ayam, Kopi tutup/);
 });
+
+test('recap for the seller: said the way they expect, sambel only on the chicken, one message per place', async () => {
+  const { menu } = N.textToMenu('# Nasi geprek\nNasi Geprek Dada 16k\nNasi Geprek Sayap 16k\n# Ala carte\nGeprek Dada tanpa nasi 11k\nEs Teh Manis 5k\n? Jenis sambel [geprek, penyet]: Bawang, Ijo\n? Cara sambel [geprek, penyet]: Dipisah, Dicampur');
+  assert.deepEqual(N.textToMenu(N.menuToText(menu)).menu, menu);
+  N.saveMenu('Bunkan', menu);
+  const { sid } = await open(['Bunkan', 'Kopi']);
+  const form = (await act(ANI, `ntp|form|${sid}|0`)).modal;
+  assert.deepEqual(form.components.map((c) => c.label).slice(0, 2), ['Nasi geprek', 'Ala carte']);
+  await order(ANI, sid, 0, { m0: ['Nasi Geprek Sayap'], m1: ['Es Teh Manis'], o0: ['Ijo'], o1: ['Dicampur'] });
+  await order(BUDI, sid, 0, { m0: ['Nasi Geprek Sayap'], m1: [], o0: ['Ijo'], o1: ['Dicampur'] });
+  await order(OWNER, sid, 0, { m0: [], m1: ['Geprek Dada tanpa nasi'], o0: ['Bawang'], o1: ['Dipisah'] });
+  let out = await act(ANI, `ntp|recap|${sid}`);
+  assert.equal(out.replies[0].content, '2x Nasi Geprek Sayap Sambel Ijo CAMPUR\n\n1x Geprek Dada tanpa nasi Sambel Bawang PISAH\n\n1x Es Teh Manis');
+  assert.equal(out.replies[0].ephemeral, true);
+  assert.match(textOf(out.replies[0]), /4 pesenan, Rp 48\.000/);
+  assert.equal(out.follow.length, 0);
+  await order(BUDI, sid, 1, { text: 'x' });
+  out = await act(OWNER, `ntp|recap|${sid}`, { from: 'panel' });
+  assert.equal(out.follow.length, 1);
+  await act(OWNER, `ntp|close|${sid}`, { from: 'panel' });
+  assert.ok(buttonsOf(cards.get('700')).some((b) => b.label === 'Copy recap'));
+});

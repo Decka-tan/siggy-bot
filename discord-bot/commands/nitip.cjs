@@ -118,6 +118,7 @@ function cardComponents(s) {
   // Green is only for ordering; these stay quiet.
   if (open && N.hasHistory(places.map((p) => p.name))) box.addActionRowComponents(row(button(id('again', s.id), 'Ulang pesenan terakhir', ButtonStyle.Secondary, '🔁')));
   const buttons = open ? [button(id('people', s.id), 'Pesenin orang', ButtonStyle.Secondary, '👥')] : [];
+  if (s.status === 'closed' && all.length) buttons.push(button(id('recap', s.id), 'Copy recap', ButtonStyle.Secondary, '📋'));
   buttons.push(button(id('manage', s.id), 'Atur', ButtonStyle.Secondary, '⚙️'));
   box.addActionRowComponents(row(...buttons));
   return [box];
@@ -247,7 +248,7 @@ function menuModal(place) {
   if (place) name.setValue(place);
   return new ModalBuilder().setCustomId(id('menusave')).setTitle(place ? N.cut(`Menu ${place}`, 45) : 'Tempat baru').addLabelComponents(
     label('Nama tempat').setTextInputComponent(name),
-    label('Menu', 'Satu baris satu menu. # buat kategori, ? buat pilihan').setTextInputComponent(body),
+    label('Menu', 'Satu baris satu menu. # kategori, ? pilihan, [kata] = cuma buat menu itu').setTextInputComponent(body),
   );
 }
 
@@ -296,6 +297,7 @@ function managePanel(s, note) {
     ].filter(Boolean).join('\n\n') || 'Pesenan orang bakal kejumlah di sini, tinggal dibaca pas mesen.', 4000));
 
   const rows = [];
+  if (all.length && s.status !== 'cancelled') rows.push(row(button(id('recap', s.id), 'Copy recap', ButtonStyle.Secondary, '📋')));
   if (s.status === 'billed') {
     embed.setFooter({ text: 'Udah jadi tagihan' });
     if (s.invoiceId && !require('../utils/invoice-db.cjs').getInvoice(s.invoiceId)) {
@@ -312,6 +314,27 @@ function managePanel(s, note) {
     rows.push(row(button(id('setupform', s.id), 'Ganti tempat atau jam', ButtonStyle.Secondary), button(id('cancel', s.id), 'Batalin', ButtonStyle.Danger)));
   }
   return { content: '', embeds: [embed], components: rows, ephemeral: true };
+}
+
+/**
+ * One private message per seller. The order is the message text and nothing else, so
+ * "Copy Text" gives exactly what goes to the seller; the rest sits in the embed.
+ */
+function recapMessages(s) {
+  return N.sellerRecap(s).flatMap((p) => {
+    const parts = [''];
+    for (const r of p.text.split('\n\n')) {
+      const cur = parts[parts.length - 1];
+      if (cur.length + r.length > 1900) parts.push(r);
+      else parts[parts.length - 1] = cur ? `${cur}\n\n${r}` : r;
+    }
+    return parts.map((content, i) => ({
+      content,
+      embeds: i < parts.length - 1 ? [] : [new EmbedBuilder().setColor(YELLOW).setTitle(N.cut(p.place, 256))
+        .setDescription(`${p.qty} pesenan, ${N.rp(p.total)}${p.missing ? ', ada yang harganya nyusul' : ''}\nTahan atau klik kanan pesan ini, terus **Salin Teks**.`)],
+      ephemeral: true, allowedMentions: { parse: [] },
+    }));
+  });
 }
 
 /** Who to order for: people who already ordered, then the regulars from past bills. */
@@ -519,6 +542,14 @@ async function handleNitipInteraction(interaction) {
       await show(interaction, orderPanel(r.session, args[0], me, 'Dihapus.'));
       return refreshCard(client, sid);
     }
+  }
+
+  if (action === 'recap') {
+    const [first, ...rest] = recapMessages(s);
+    if (!first) return refuse(interaction, 'Belum ada yang pesen.');
+    await interaction.reply(first);
+    for (const m of rest) await interaction.followUp(m);
+    return undefined;
   }
 
   // "Atur" is the opener's panel; for anyone else it is their own order.
