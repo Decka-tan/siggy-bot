@@ -31,14 +31,14 @@ const all = (v, out = []) => { if (Array.isArray(v)) v.forEach((x) => all(x, out
 const textOf = (p) => all([json(p.components || []), (p.embeds || []).map((e) => e.toJSON())]).map((x) => [x.content, x.title, x.description].filter((t) => typeof t === 'string').join('\n')).join('\n') + (p.content || '');
 const buttonsOf = (p) => all(json(p.components || [])).filter((x) => x.type === 2);
 
-let sent; let cards; let failSend;
+let sent; let cards; let failSend; let deleted; let failDelete;
 function world() {
-  sent = []; cards = new Map(); failSend = false;
+  sent = []; cards = new Map(); failSend = false; deleted = []; failDelete = null;
   let n = 0;
   const channel = (cid) => ({
     id: cid,
     send: async (p) => { if (failSend) throw new Error('Missing Access'); const m = { id: `9${++n}`, channelId: cid, payload: p }; sent.push(m); return m; },
-    messages: { edit: async (mid, p) => { json(p.components || []); cards.set(mid, p); } },
+    messages: { edit: async (mid, p) => { json(p.components || []); cards.set(mid, p); }, delete: async (mid) => { if (failDelete) throw failDelete; deleted.push(mid); } },
   });
   const channels = { fetch: async (cid) => channel(cid) };
   const users = { fetch: async (uid) => ({ id: uid, bot: false, send: async (p) => { const m = { id: `8${++n}`, channelId: `dm${uid}`, payload: p }; sent.push(m); return m; } }) };
@@ -327,6 +327,52 @@ test('two cards closing at the same time share one reminder', async () => {
   await nitip.tick(w.client);
   assert.equal(sent.length, 1);
   assert.match(sent[0].payload.content, /^<@&55> Ayam, Kopi tutup/);
+});
+
+test('the reminder is deleted once its countdown is over', async () => {
+  const remind = async (places, deadline = Date.now() + 4 * 60e3) => {
+    const sids = [];
+    for (const place of places) {
+      const { sid } = await open([place]);
+      N.updateSession(sid, (s) => { s.roles = ['55']; s.createdAt = Date.now() - 30 * 60e3; s.deadline = deadline; return {}; });
+      sids.push(sid);
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    await nitip.tick(w.client);
+    return { sids, msg: sent.at(-1).id };
+  };
+  // Time passes for the card and its reminder alike.
+  const expire = (sid) => N.updateSession(sid, (s) => { s.deadline = s.reminder.deadline = Date.now() - 1; return {}; });
+
+  const a = await remind(['Ayam']);
+  await nitip.tick(w.client);
+  assert.deepEqual(deleted, []);
+  expire(a.sids[0]);
+  // Discord hiccup: tried again the next minute, then never again.
+  failDelete = new Error('503'); await nitip.tick(w.client);
+  assert.deepEqual(deleted, []);
+  failDelete = null; await nitip.tick(w.client); await nitip.tick(w.client);
+  assert.deepEqual(deleted, [a.msg]);
+  assert.equal(N.getSession(a.sids[0]).status, 'closed');
+
+  // Shared by two cards: stays while one of them is still counting down.
+  const b = await remind(['Ayam', 'Kopi']);
+  await act(OWNER, `ntp|close|${b.sids[0]}`, { from: 'panel' }); await nitip.tick(w.client);
+  assert.equal(deleted.length, 1);
+  await act(OWNER, `ntp|close|${b.sids[1]}`, { from: 'panel' }); await nitip.tick(w.client);
+  assert.deepEqual(deleted, [a.msg, b.msg]);
+
+  // Moved to another time inside the reminder window: the old one goes, the new one stays.
+  const c = await remind(['Ayam']);
+  N.updateSession(c.sids[0], (s) => { s.deadline += 30e3; return {}; });
+  await nitip.tick(w.client);
+  assert.equal(deleted.at(-1), c.msg);
+  assert.equal(N.getSession(c.sids[0]).reminder.messageId, sent.at(-1).id);
+
+  // Somebody already deleted it by hand.
+  expire(c.sids[0]);
+  failDelete = Object.assign(new Error('Unknown Message'), { code: 10008 }); await nitip.tick(w.client);
+  assert.deepEqual(N.staleReminders(), []);
 });
 
 test('recap for the seller: said the way they expect, sambel only on the chicken, one message per place', async () => {

@@ -680,8 +680,30 @@ async function handleNitipInteraction(interaction) {
   }
 }
 
-/** Every minute: ping the roles again 5 minutes before closing, and close what is past its deadline. */
+// Unknown Channel, Unknown Message: somebody already removed it.
+const GONE = [10003, 10008];
+
+/** Delete reminders whose countdown is over. One that fails stays on record for the next minute. */
+async function dropReminders(client) {
+  for (const { channelId, messageId } of N.staleReminders()) {
+    try {
+      const channel = await client.channels.fetch(channelId);
+      await channel.messages.delete(messageId);
+    } catch (e) {
+      if (!GONE.includes(e.code)) { console.error(`[Nitip] deleting reminder ${messageId} failed:`, e.message); continue; }
+    }
+    N.clearReminder(messageId);
+  }
+}
+
+/**
+ * Every minute: ping the roles again 5 minutes before closing, close what is past its deadline,
+ * and delete the reminders that are over.
+ */
 async function tick(client) {
+  // First, so a card moved to another time loses its old reminder before it gets a new one.
+  const closed = N.closeDue();
+  await dropReminders(client);
   // Cards closing at the same time in one channel share one ping.
   const batches = new Map();
   for (const s of N.remindDue()) {
@@ -694,14 +716,15 @@ async function tick(client) {
     const places = batch.flatMap((x) => N.activePlaces(x).map((p) => md(p.name))).join(', ');
     try {
       const channel = await client.channels.fetch(s.channelId);
-      await channel.send({
+      const sent = await channel.send({
         content: `${roles.map((r) => `<@&${r}>`).join(' ')} ${N.cut(places, 300)} tutup <t:${Math.floor(s.deadline / 1000)}:R>, yang belum pesen buruan!`,
         allowedMentions: { roles },
         reply: { messageReference: s.messageId, failIfNotExists: false },
       });
+      N.setReminder(batch.map((x) => x.id), sent.id, s.deadline);
     } catch (e) { console.error(`[Nitip] reminder ${s.id} failed:`, e.message); }
   }
-  for (const s of N.closeDue()) {
+  for (const s of closed) {
     await refreshCard(client, s.id);
     try {
       const n = N.people(s).length;

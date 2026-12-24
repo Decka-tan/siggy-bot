@@ -480,6 +480,30 @@ function remindDue(now = Date.now()) {
   return update((db) => ids.map((i) => db.sessions[i]).filter(due).map((s) => { s.remindedFor = s.deadline; return s; }));
 }
 
+/** Remember the reminder message, so it can be deleted once its countdown is over. */
+function setReminder(ids, messageId, deadline) {
+  update((db) => { for (const i of ids) if (db.sessions[i]) db.sessions[i].reminder = { messageId, deadline }; });
+}
+
+/**
+ * Reminder messages with nothing left to remind: every card they stand for is closed, past its
+ * deadline, or moved to another time. [{ channelId, messageId }]
+ */
+function staleReminders(now = Date.now()) {
+  const found = new Map();
+  for (const s of Object.values(readDB().sessions)) {
+    if (!s.reminder) continue;
+    const r = found.get(s.reminder.messageId) || { channelId: s.channelId, messageId: s.reminder.messageId, live: false };
+    if (s.status === 'open' && s.deadline === s.reminder.deadline && s.deadline > now) r.live = true;
+    found.set(r.messageId, r);
+  }
+  return [...found.values()].filter((r) => !r.live);
+}
+
+function clearReminder(messageId) {
+  update((db) => { for (const s of Object.values(db.sessions)) if (s.reminder?.messageId === messageId) delete s.reminder; });
+}
+
 /** Close everything whose deadline passed. Returns the sessions just closed. */
 function closeDue(now = Date.now()) {
   const due = Object.values(readDB().sessions).filter((s) => s.status === 'open' && s.deadline && s.deadline <= now);
@@ -620,6 +644,6 @@ module.exports = {
   readMenus, getMenu, placeNames, menuGroups, menuToText, textToMenu, saveMenu,
   cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
   createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
-  linesFromForm, addLines, removeLine, hasHistory, lastOrder, regulars, orderedItems, replacementFor, swapItems, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, closeDue, sellerRecap,
+  linesFromForm, addLines, removeLine, hasHistory, lastOrder, regulars, orderedItems, replacementFor, swapItems, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, setReminder, staleReminders, clearReminder, closeDue, sellerRecap,
   shoppingList, shoppingText, billNames, billText, parseBill, claimBilling, finishBilling, releaseBilling,
 };
