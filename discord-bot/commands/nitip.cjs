@@ -33,12 +33,14 @@ const icon = (place) => (ICONS.find(([re]) => re.test(place)) || [0, '🍱'])[1]
 const SEP = '~';            // between the two parts of a select value
 // Bills belong in this channel no matter where the order was opened.
 const INVOICE_CHANNEL = { '1455014277197860908': '1459522899932086420' };
-// Servers with their own places. No other server is offered these, and they are offered no others.
+// Servers with their own places. They are offered no others, and no other server is offered these
+// unless the place is in SHARED_PLACES.
 // /nitip-menu lists every place, so their prices can still be edited.
 const GUILD_PLACES = {
-  '1296404516857708576': ['Nasi Padang Alpha Store', 'Ayam Geprek Alpha Store'], // Kyou: Team Alpha Store
+  '1296404516857708576': ['Nasi Padang Alpha Store', 'Ayam Geprek Alpha Store', 'Mie Ayam Pangeran Alpha Store'], // Kyou: Team Alpha Store
 };
-const OWNED_PLACES = new Set(Object.values(GUILD_PLACES).flat());
+const SHARED_PLACES = ['Mie Ayam Pangeran Alpha Store'];
+const OWNED_PLACES = new Set(Object.values(GUILD_PLACES).flat().filter((n) => !SHARED_PLACES.includes(n)));
 function placesFor(guildId) {
   const names = N.placeNames();
   const own = GUILD_PLACES[guildId];
