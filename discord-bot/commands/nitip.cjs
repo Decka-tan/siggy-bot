@@ -36,7 +36,7 @@ const INVOICE_CHANNEL = { '1455014277197860908': '1459522899932086420' };
 // Servers with their own places. No other server is offered these, and they are offered no others.
 // /nitip-menu lists every place, so their prices can still be edited.
 const GUILD_PLACES = {
-  '1296404516857708576': ['Nasi Padang Alpha Store', 'Ayam Geprek'], // Kyou: Team Alpha Store
+  '1296404516857708576': ['Nasi Padang Alpha Store', 'Ayam Geprek Alpha Store'], // Kyou: Team Alpha Store
 };
 const OWNED_PLACES = new Set(Object.values(GUILD_PLACES).flat());
 function placesFor(guildId) {
