@@ -143,6 +143,7 @@ function cardComponents(s) {
   // Up front: what the current stage needs. Only its main step is green, the rest stays quiet.
   if (open && N.hasHistory(places.map((p) => p.name))) box.addActionRowComponents(row(button(id('again', s.id), 'Ulang pesenan terakhir', ButtonStyle.Secondary, '🔁')));
   const buttons = open ? [button(id('people', s.id), 'Pesenin orang', ButtonStyle.Secondary, '👥')] : [];
+  if (open && all.length) buttons.unshift(button(id('change', s.id), 'Ubah pesenan', ButtonStyle.Secondary, '✏️'));
   if (s.status === 'closed' && all.length) {
     box.addActionRowComponents(row(
       button(id('billform', s.id), 'Jadiin tagihan', ButtonStyle.Success, '🧾'),
@@ -230,6 +231,27 @@ function orderModal(s, place, targetKey) {
       .setTextInputComponent(input('text').setRequired(false).setMaxLength(200).setPlaceholder('Gak pake sayur'))
     : label('Mau pesen apa?', 'Satu baris satu pesenan. Harganya boleh nyusul')
       .setTextInputComponent(input('text', TextInputStyle.Paragraph).setRequired(true).setMaxLength(400).setPlaceholder('Nasi ayam 18k\nEs teh 5k')));
+  return modal;
+}
+
+/** The order form again, for one line, filled in with what it is now. */
+function editModal(s, order, index) {
+  const l = order.lines[index];
+  const menu = N.getMenu(l.place);
+  const start = N.editStart(l);
+  const options = (menu?.options || []).slice(0, 3);
+  const groups = N.menuGroups(menu, 4 - options.length);
+  const modal = new ModalBuilder().setCustomId(id('editsave', s.id, order.key, index, N.lineTag(l))).setTitle(N.cut(`Ubah ${N.lineText(l)}`, 45));
+  const pick = (customId, placeholder, list) => new StringSelectMenuBuilder().setCustomId(customId).setPlaceholder(placeholder)
+    .setRequired(false).setMinValues(0).setMaxValues(1).addOptions(list);
+
+  groups.forEach((g, i) => modal.addLabelComponents(label(g.label).setStringSelectMenuComponent(pick(`m${i}`, 'Ganti jadi', g.items.map((it) => (
+    { label: N.cut(it.name, 100), value: N.cut(it.name, 100), description: N.rp(it.price), default: it.name === start.item?.name }))))));
+  options.forEach((o, i) => modal.addLabelComponents(label(o.name).setStringSelectMenuComponent(pick(`o${i}`, 'Bebas', o.choices.map((c) => (
+    { label: N.cut(c, 100), value: N.cut(c, 100), default: l.opts.includes(c) }))))));
+  const box = input('text').setRequired(!groups.length).setMaxLength(200);
+  if (start.text) box.setValue(N.cut(start.text, 200));
+  modal.addLabelComponents((groups.length ? label('Catatan', 'Gak ada di menu? Tulis di sini aja: es teh 5k') : label('Pesenannya', 'Nama sama harga: es teh 5k')).setTextInputComponent(box));
   return modal;
 }
 
@@ -327,8 +349,13 @@ function orderPanel(s, key, actorId, note) {
     components.push(row(...places.map((p) => button(id('form', s.id, p.index, mine ? '' : key),
       places.length > 1 ? p.name : (lines.length ? 'Tambah' : 'Pesen'), lines.length ? ButtonStyle.Secondary : ButtonStyle.Success))));
     if (lines.length) {
+      const own = order.lines.map((l, i) => ({ l, i })).filter(({ l }) => lines.includes(l));
+      components.unshift(row(own.length === 1
+        ? button(id('edit', s.id, key, own[0].i, N.lineTag(own[0].l)), 'Ubah pesenan', ButtonStyle.Primary, '✏️')
+        : new StringSelectMenuBuilder().setCustomId(id('edit', s.id, key)).setPlaceholder('Ubah yang mana?')
+          .addOptions(own.map(({ l, i }) => ({ label: N.cut(N.lineText(l), 100), value: `${i}${SEP}${N.lineTag(l)}`, description: N.cut(l.place, 100) })))));
       components.push(row(new StringSelectMenuBuilder().setCustomId(id('rm', s.id, key)).setPlaceholder('Hapus yang mana?')
-        .addOptions(order.lines.map((l, i) => ({ l, i })).filter(({ l }) => lines.includes(l))
+        .addOptions(own
           .map(({ l, i }) => ({ label: N.cut(N.lineText(l), 100), value: N.cut(`${i}${SEP}${l.name}`, 100), description: l.price == null ? 'Harga nyusul' : N.rp(l.price) })))));
     }
     const more = [];
@@ -610,6 +637,39 @@ async function handleNitipInteraction(interaction) {
       await show(interaction, orderPanel(r.session, person.key, me, r.already ? 'Udah pesen.' : 'Kecatet, sama kayak terakhir.'));
       return r.already ? undefined : refreshCard(client, sid);
     }
+    case 'change': {
+      const had = N.people(s);
+      // The opener can fix anyone's order, so ask whose first.
+      if (me === s.creator.id && had.some((o) => o.key !== me)) {
+        return show(interaction, {
+          content: '', ephemeral: true, embeds: [new EmbedBuilder().setColor(YELLOW).setTitle('Ubah pesenan siapa?')],
+          components: [row(new StringSelectMenuBuilder().setCustomId(id('pickhad', s.id)).setPlaceholder('Pilih orangnya')
+            .addOptions(had.slice(0, N.SELECT_MAX).map((o) => ({ label: N.cut(o.name, 100), value: o.key, description: N.cut(o.lines.map(N.lineText).join(', '), 100) }))))],
+        });
+      }
+      const order = N.findOrder(s, me);
+      const no = N.mayEdit(s, me, me) || (order && N.linesOf(s, order).length ? null : 'Lo belum pesen. Klik **Pesen** di tempat yang lo mau.');
+      if (no) return refuse(interaction, no);
+      const lines = N.linesOf(s, order);
+      return lines.length === 1 ? interaction.showModal(editModal(s, order, order.lines.indexOf(lines[0]))) : show(interaction, orderPanel(s, me, me));
+    }
+    case 'edit': {
+      const [index, tag] = interaction.values ? interaction.values[0].split(SEP) : args.slice(1);
+      const order = N.findOrder(s, args[0]);
+      const l = order?.lines[Number(index)];
+      const no = N.mayEdit(s, me, args[0]) || (!l || N.lineTag(l) !== tag ? 'Pesenannya udah berubah, coba lagi.' : null);
+      return no ? refuse(interaction, no) : interaction.showModal(editModal(s, order, Number(index)));
+    }
+    case 'editsave': {
+      const [key, index, tag] = args;
+      const r = N.editLine(sid, me, key, Number(index), tag, {
+        picked: [0, 1, 2, 3].flatMap((i) => values(interaction, `m${i}`)), opts: [0, 1, 2].flatMap((i) => values(interaction, `o${i}`)),
+        text: interaction.fields.getTextInputValue('text') || '',
+      });
+      if (r.error) return refuse(interaction, r.error);
+      await show(interaction, orderPanel(r.session, key, me, 'Diubah.'));
+      return refreshCard(client, sid);
+    }
     case 'rm': {
       const [index, ...name] = interaction.values[0].split(SEP);
       const r = N.removeLine(sid, me, args[0], Number(index), name.join(SEP));
@@ -681,8 +741,14 @@ async function handleNitipInteraction(interaction) {
       return interaction.showModal(new ModalBuilder().setCustomId(id('guest', sid)).setTitle('Pesenin orang')
         .addLabelComponents(label('Namanya siapa?').setTextInputComponent(input('name').setRequired(true).setMaxLength(32))));
     case 'guest': {
-      const r = N.guestKey(sid, me, interaction.fields.getTextInputValue('name'));
-      return r.error ? refuse(interaction, r.error) : show(interaction, orderPanel(r.session, r.key, me));
+      const typed = interaction.fields.getTextInputValue('name');
+      const name = N.cut(N.clean(typed), 32);
+      // A name that is already linked to a Discord account goes on that account's bill.
+      const linked = name && !s.orders.some((o) => !o.userId && o.name.toLowerCase() === name.toLowerCase())
+        && require('../utils/payment-db.cjs').getDiscordIdByName(name);
+      const userId = /^\d+$/.test(linked || '') ? linked : null;
+      const r = userId ? N.ensurePerson(sid, me, { key: userId, userId, name, byName: true }) : N.guestKey(sid, me, typed);
+      return r.error ? refuse(interaction, r.error) : show(interaction, orderPanel(r.session, userId || r.key, me));
     }
     case 'setupform': return interaction.showModal(setupModal(s));
     case 'setup': return submitSetup(interaction, s);

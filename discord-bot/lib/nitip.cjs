@@ -307,6 +307,58 @@ function removeLine(id, actorId, key, index, expectName) {
   });
 }
 
+/** Short fingerprint of a line, so a form opened a while ago can't change a different one. */
+const lineTag = (l) => require('crypto').createHash('md5').update(JSON.stringify([l.place, l.name, l.price, l.qty, l.opts, l.note])).digest('hex').slice(0, 8);
+
+/** What the edit form starts with: the menu item, or null and the order as typed when it isn't on the menu. */
+function editStart(l) {
+  const item = getMenu(l.place)?.items.find((i) => i.name.toLowerCase() === l.name.toLowerCase()) || null;
+  return { item, text: item ? l.note : `${l.name}${l.price == null ? '' : ` ${short(l.price)}`}` };
+}
+
+/** One line after the edit form: { line } or { error }. A new pick wins over the one that was already selected. */
+function editedLine(l, { picked = [], opts = [], text = '' }) {
+  const menu = getMenu(l.place);
+  const start = editStart(l);
+  const typed = String(text).trim();
+  const fresh = picked.filter((p) => p !== start.item?.name);
+  if (fresh.length > 1) return { error: 'Pilih satu menu aja. Mau nambah? Klik **Pesen**.' };
+  const item = menu?.items.find((i) => i.name === (fresh[0] || picked[0]));
+  if (item) {
+    const same = item.name === start.item?.name;
+    const fits = (c) => { const o = menu.options?.find((x) => x.choices.includes(c)); return !o || optionFits(o, item); };
+    return { line: {
+      ...l, name: item.name, price: same && l.price != null ? l.price : item.price,
+      // An option left over from the old item goes when the new one doesn't take it.
+      opts: opts.filter((c) => same || fits(c) || !l.opts.includes(c)),
+      note: !start.item && typed === start.text ? l.note : cut(clean(typed), 100),
+    } };
+  }
+  if (!typed || (start.item && typed === start.text)) return { error: 'Pilih menunya, atau tulis sendiri di catatan.' };
+  const t = splitPrice(typed.split('\n')[0]);
+  if (!t.name) return { error: 'Pesenannya gak kebaca, coba lagi.' };
+  const known = menu?.items.find((i) => i.name.toLowerCase() === t.name.toLowerCase());
+  return { line: { ...l, name: known ? known.name : t.name, price: t.price ?? known?.price ?? null, opts, note: start.item ? '' : l.note } };
+}
+
+/** Change one line in place. */
+function editLine(id, actorId, key, index, tag, form) {
+  return updateSession(id, (s, db) => {
+    const no = mayEdit(s, actorId, key);
+    if (no) return { error: no };
+    const order = findOrder(s, key);
+    const old = order?.lines[index];
+    if (!old || lineTag(old) !== tag) return { error: 'Pesenannya udah berubah, coba lagi.' };
+    const r = editedLine(old, form);
+    if (r.error) return r;
+    const lines = order.lines;
+    order.lines = [];
+    lines.forEach((l, i) => mergeInto(order, [i === index ? r.line : l]));
+    remember(db, s, order);
+    return { order };
+  });
+}
+
 /** What this person had last time at the places that are on now. */
 function lastOrder(s, who) {
   const h = readDB().history[historyKey(who)] || {};
@@ -652,6 +704,6 @@ module.exports = {
   readMenus, getMenu, placeNames, menuGroups, menuToText, textToMenu, saveMenu,
   cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
   createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
-  linesFromForm, addLines, removeLine, hasHistory, lastOrder, regulars, choices, orderedItems, replacementFor, swapItems, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, setReminder, staleReminders, clearReminder, closeDue, sellerRecap,
+  linesFromForm, addLines, removeLine, lineTag, editStart, editLine, hasHistory, lastOrder, regulars, choices, orderedItems, replacementFor, swapItems, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, setReminder, staleReminders, clearReminder, closeDue, sellerRecap,
   shoppingList, shoppingText, billNames, billText, parseBill, claimBilling, finishBilling, releaseBilling,
 };

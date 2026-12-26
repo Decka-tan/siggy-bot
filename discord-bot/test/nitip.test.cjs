@@ -11,6 +11,7 @@ process.env.NITIP_DB_PATH = path.join(dir, 'nitip.json');
 process.env.FOOD_MENU_PATH = path.join(dir, 'menus.json');
 process.env.INVOICE_DB_PATH = path.join(dir, 'invoices.json');
 process.env.GIF_COLLECTION_DB_PATH = path.join(dir, 'gif.json');
+process.env.PAYMENT_DB_PATH = path.join(dir, 'payment.json');
 
 const { MessageFlags, MessageFlagsBitField, Collection } = require('discord.js');
 const N = require('../lib/nitip.cjs');
@@ -521,4 +522,83 @@ test('saved people can be picked before the server has any bill, and only once a
   await order(OWNER, sid, 0, { m0: ['Paha'], o0: [] }, form.custom_id.split('|')[4], 'panel');
   assert.equal(N.billNames(N.getSession(sid))[0].userId, BUDI.id);
   assert.equal(N.readDB().people['1'].length, 3);
+});
+
+test('change an order: own from the card, someone else\'s by the opener, custom lines too', async () => {
+  const { sid } = await open(['Ayam', 'Kopi', 'Warung']);
+  const S = () => N.getSession(sid);
+  const has = (u) => N.findOrder(S(), u).lines.map((l) => `${N.lineText(l)} ${l.price}`);
+  const comp = (m, k) => m.components.map((c) => c.component).find((c) => c.custom_id === k);
+  const picked = (m, k) => comp(m, k).options.filter((o) => o.default).map((o) => o.value);
+  const save = (user, m, fields, from = 'panel') => act(user, m.custom_id, { fields: { m0: [], o0: [], text: '', ...fields }, from });
+
+  assert.match((await act(ANI, `ntp|change|${sid}`)).replies[0].content, /belum pesen/);
+  await order(ANI, sid, 0, { m0: ['Paha'], o0: ['Pisah'], text: 'extra bawang' });
+  assert.ok(buttonsOf(cards.get('700')).some((b) => b.label === 'Ubah pesenan'));
+
+  // One line: straight to the form, filled in with what it is now.
+  const form = (await act(ANI, `ntp|change|${sid}`)).modal;
+  assert.deepEqual([picked(form, 'm0'), picked(form, 'o0'), comp(form, 'text').value], [['Paha'], ['Pisah'], 'extra bawang']);
+  const done = await save(ANI, form, { m0: ['Dada'], o0: ['Campur'], text: 'extra bawang goreng' }, 'card');
+  assert.match(textOf(done.replies[0]), /Diubah/);
+  assert.deepEqual(has(ANI.id), ['Dada (Campur, extra bawang goreng) 16000']);
+  assert.match(textOf(cards.get('700')), /\*\*16k\*\* Dada/);
+  // The same form again is out of date and must not touch the new line.
+  assert.match((await save(ANI, form, { m0: ['Paha'] })).replies[0].content, /udah berubah/);
+  assert.equal(N.lastOrder(S(), { userId: ANI.id, name: 'ani' })[0].name, 'Dada');
+
+  // Several lines: pick one, the other stays.
+  await order(ANI, sid, 1, { m0: ['Latte'] });
+  const panel = (await act(ANI, `ntp|change|${sid}`)).replies[0];
+  const select = all(json(panel.components)).find((c) => c.placeholder === 'Ubah yang mana?');
+  assert.deepEqual(select.options.map((o) => o.label), ['Dada (Campur, extra bawang goreng)', 'Latte']);
+  const second = (await act(ANI, select.custom_id, { values: [select.options[1].value], from: 'panel' })).modal;
+  await save(ANI, second, { m0: ['Latte'], text: 'less sugar' });
+  assert.deepEqual(has(ANI.id), ['Dada (Campur, extra bawang goreng) 16000', 'Latte (less sugar) 10000']);
+  // Nothing picked and the old note still there is not an order called "less sugar".
+  const third = (await act(ANI, `ntp|edit|${sid}|${ANI.id}|1|${N.lineTag(N.findOrder(S(), ANI.id).lines[1])}`, { from: 'panel' })).modal;
+  assert.match((await save(ANI, third, { text: 'less sugar' })).replies[0].content, /Pilih menunya/);
+
+  // The opener is asked whose; nobody else can touch it.
+  await act(OWNER, `ntp|guest|${sid}`, { fields: { name: 'Joko' }, from: 'panel' });
+  await order(OWNER, sid, 2, { text: 'nasi ayam 17k' }, 'g1', 'panel');
+  const whose = json((await act(OWNER, `ntp|change|${sid}`)).replies[0].components)[0].components[0];
+  assert.deepEqual(whose.options.map((o) => o.label), ['ani', 'Joko']);
+  const his = (await act(OWNER, whose.custom_id, { values: ['g1'], from: 'panel' })).updates[0];
+  const btn = buttonsOf(his).find((b) => b.label === 'Ubah pesenan');
+  assert.match((await act(BUDI, btn.custom_id)).replies[0].content, /Cuma yang buka/);
+  const custom = (await act(OWNER, btn.custom_id, { from: 'panel' })).modal;
+  assert.equal(comp(custom, 'text').value, 'nasi ayam 17k');
+  await save(OWNER, custom, { text: 'nasi jeruk ayam 18k' });
+  assert.deepEqual(has('g1'), ['nasi jeruk ayam 18000']);
+
+  await act(OWNER, `ntp|close|${sid}`, { from: 'panel' });
+  assert.match((await act(ANI, `ntp|change|${sid}`)).replies[0].content, /udah ditutup/);
+  assert.ok(!buttonsOf(cards.get('700')).some((b) => b.label === 'Ubah pesenan'));
+});
+
+test('change an order: a new pick wins in a split menu, options that no longer fit go', async () => {
+  const { menu } = N.textToMenu('# Nasi geprek\nPaha 15k\nDada 16k\n# Minum\nEs Teh 5k\nJeruk 6k\n? Sambel [paha, dada]: Bawang, Ijo');
+  N.saveMenu('Bunkan', menu);
+  const { sid } = await open(['Bunkan']);
+  const lines = () => N.findOrder(N.getSession(sid), ANI.id).lines;
+  const edit = async (fields) => act(ANI, `ntp|editsave|${sid}|${ANI.id}|0|${N.lineTag(lines()[0])}`, { fields: { m0: [], m1: [], o0: [], text: '', ...fields }, from: 'panel' });
+  await order(ANI, sid, 0, { m0: ['Paha'], m1: [], o0: ['Ijo'] });
+  assert.match((await edit({ m0: ['Dada'], m1: ['Jeruk'] })).replies[0].content, /satu menu aja/);
+  await edit({ m0: ['Paha'], m1: ['Es Teh'], o0: ['Ijo'] });
+  assert.deepEqual(lines().map(N.lineText), ['Es Teh']);
+  await edit({ text: 'es kelapa 8k' });
+  assert.deepEqual(lines().map((l) => [l.name, l.price]), [['es kelapa', 8000]]);
+  await edit({ m0: ['Dada'], text: 'es kelapa 8k' });
+  assert.deepEqual(lines().map((l) => [N.lineText(l), l.price]), [['Dada', 16000]]);
+});
+
+test('typing a name that is linked to an account bills that account', async () => {
+  fs.writeFileSync(process.env.PAYMENT_DB_PATH, JSON.stringify({ payments: {}, nameLinks: { budi: { discordId: BUDI.id, discordUsername: 'budi', aliases: [] } } }));
+  const { sid } = await open(['Ayam']);
+  await act(OWNER, `ntp|guest|${sid}`, { fields: { name: 'Budi' }, from: 'panel' });
+  await order(OWNER, sid, 0, { m0: ['Paha'], o0: [] }, BUDI.id, 'panel');
+  assert.match(textOf(cards.get('700')), /\*\*Budi\*\* \*\*15k\*\*/);
+  assert.equal(N.billNames(N.getSession(sid))[0].userId, BUDI.id);
+  fs.rmSync(process.env.PAYMENT_DB_PATH);
 });
