@@ -1,0 +1,227 @@
+// Deposits end to end with fake Discord and real files in a temp dir. All people and amounts are made up.
+const { test, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'siggy-deposit-'));
+process.env.INVOICE_DB_PATH = path.join(dir, 'invoices.json');
+process.env.GIF_COLLECTION_DB_PATH = path.join(dir, 'gif.json');
+process.env.NITIP_DB_PATH = path.join(dir, 'nitip.json');
+require('./helpers.cjs').setupLedgerEnv();
+
+const { Collection } = require('discord.js');
+const db = require('../utils/invoice-db.cjs');
+const D = require('../utils/deposit-db.cjs');
+const cmd = require('../commands/deposit.cjs');
+const simple = require('../commands/invoice-simple.cjs');
+const { newInvoiceText, cancelledText } = require('../utils/invoice-dm.cjs');
+
+const OWNER = { id: '100000000000000001', username: 'owner' };
+const ANI = { id: '100000000000000002', username: 'ani' };
+const BUDI = { id: '100000000000000003', username: 'budi' };
+
+let dms; let edits; let n = 0;
+const channel = (cid) => ({
+  id: cid,
+  send: async (p) => { const id = `9${++n}`; edits.set(id, p); return { id, channelId: cid }; },
+  messages: { edit: async (id, p) => { edits.set(id, p); }, fetch: async (id) => ({ id, edit: async (p) => edits.set(id, p), delete: async () => edits.delete(id) }) },
+});
+const channels = { fetch: async (cid) => channel(cid) };
+const users = { fetch: async (id) => ({ id, bot: false, send: async (p) => { dms.push([id, p.content]); return { id: `8${++n}`, channelId: `dm${id}` }; } }) };
+const client = { channels, users };
+const guild = { id: '1', client, channels, members: { cache: new Collection(), fetch: async () => new Collection() } };
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
+beforeEach(() => { for (const f of ['invoices.json', 'gif.json']) fs.rmSync(path.join(dir, f), { force: true }); dms = []; edits = new Map(); });
+
+const bill = async (people, creator = OWNER, title = 'Makan') => {
+  const r = await simple.createAndPostInvoice({ guild, channelId: '55', creator, title, date: '2026-12-28', participants: people });
+  await settle();
+  return r;
+};
+const row = (u, amount) => ({ userId: u.id, username: u.username, amount });
+const bal = (owner, name) => D.summary(owner.id, owner.username).held.find((a) => a.name === name)?.balance;
+const flat = (p) => JSON.stringify([p.content, (p.embeds || []).map((e) => e.toJSON()), (p.components || []).map((c) => c.toJSON())]);
+
+async function act(user, customId, { fields, values, fromMessage = true } = {}) {
+  const out = { modal: null, reply: null, update: null, edit: null };
+  await cmd.handleDepositInteraction({
+    customId, values, user, client, guild, member: { displayName: user.username }, isFromMessage: () => fromMessage,
+    fields: fields && { fields: new Map(Object.entries(fields)), getTextInputValue: (k) => fields[k] ?? '', getStringSelectValues: (k) => fields[k] },
+    showModal: async (m) => { out.modal = m.toJSON(); }, reply: async (p) => { flat(p); out.reply = p; }, update: async (p) => { flat(p); out.update = p; },
+    deferUpdate: async () => {}, editReply: async (p) => { flat(p); out.edit = p; },
+  });
+  return out;
+}
+
+test('a new bill is paid from the deposit, the DM says what is left, others still owe', async () => {
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 100000);
+  const { invoice, deposits } = await bill([row(ANI, 15000), row(BUDI, 13000), row(OWNER, 9000)]);
+  const saved = db.getInvoice(invoice.id);
+  assert.deepEqual(saved.participants.map((p) => !!p.paid), [true, false, false]);
+  assert.equal(bal(OWNER, 'ani'), 85000);
+  assert.match(cmd.depositLines(deposits), /ani kepotong Rp 15\.000 dari deposit, sisa Rp 85\.000/);
+  assert.match(flat(edits.get(saved.messageId)), /✅ deposit/);
+  const to = Object.fromEntries(dms);
+  assert.match(to[ANI.id], /Udah lunas, kepotong dari deposit kamu\. Sisa saldo: Rp 85\.000/);
+  assert.doesNotMatch(to[ANI.id], /Silakan lunasi/);
+  assert.match(to[BUDI.id], /Silakan lunasi/);
+});
+
+test('not enough balance: nothing is taken, and both sides are told', async () => {
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 10000);
+  const { invoice, deposits } = await bill([row(ANI, 15000)]);
+  assert.equal(db.getInvoice(invoice.id).participants[0].paid, false);
+  assert.equal(bal(OWNER, 'ani'), 10000);
+  assert.match(cmd.depositLines(deposits), /tinggal Rp 10\.000, gak cukup/);
+  assert.match(dms[0][1], /gak cukup[^]*Silakan lunasi/);
+});
+
+test('two rows on one bill never take more than the balance', async () => {
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 20000);
+  const { invoice } = await bill([row(ANI, 15000), row(ANI, 15000)]);
+  assert.deepEqual(db.getInvoice(invoice.id).participants.map((p) => p.paid), [true, false]);
+  assert.equal(bal(OWNER, 'ani'), 5000);
+});
+
+test('a deposit only pays bills of the one who holds it', async () => {
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 100000);
+  const { invoice } = await bill([row(ANI, 15000)], BUDI);
+  assert.equal(db.getInvoice(invoice.id).participants[0].paid, false);
+  assert.equal(bal(OWNER, 'ani'), 100000);
+});
+
+test('deleting the bill, or unticking the row, gives the money back; ticking again does not take it', async () => {
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 100000);
+  const a = await bill([row(ANI, 15000)]);
+  const b = await bill([row(ANI, 20000)]);
+  assert.equal(bal(OWNER, 'ani'), 65000);
+  db.deleteInvoice(a.invoice.id);
+  assert.equal(bal(OWNER, 'ani'), 80000);
+  db.markParticipantPaidByIndex(b.invoice.id, 0, false);
+  assert.equal(bal(OWNER, 'ani'), 100000);
+  db.markParticipantPaidByIndex(b.invoice.id, 0, true); // paid by transfer this time
+  assert.equal(bal(OWNER, 'ani'), 100000);
+  const dm = newInvoiceText({ title: 'x', date: 'd', creator: OWNER }, 1000, { paid: true, balance: 5 });
+  assert.match(cancelledText(dm), /deposit kamu balik lagi/);
+});
+
+test('fixing the amount moves the balance; a new name hands the bill to that person', async () => {
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 100000);
+  const { invoice } = await bill([row(ANI, 15000)]);
+  db.editParticipant(invoice.id, 0, { username: 'ani', amount: 25000 });
+  assert.equal(bal(OWNER, 'ani'), 75000);
+  const r = db.editParticipant(invoice.id, 0, { username: 'budi', amount: 25000 });
+  assert.equal(r.depositReturned, true);
+  assert.equal(db.getInvoice(invoice.id).participants[0].paid, false);
+  assert.equal(bal(OWNER, 'ani'), 100000);
+});
+
+test('the edit form reports the balance after an amount fix', async () => {
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 20000);
+  const { invoice } = await bill([row(ANI, 15000)]);
+  let said;
+  await simple.handleInvoiceEditSubmit({
+    customId: `invoice_edit_modal|${invoice.id}|0`, user: OWNER, client, guild, deferReply: async () => {}, editReply: async (p) => { said = p.content; },
+    fields: { getTextInputValue: (k) => ({ name: 'ani', amount: '25k' })[k] },
+  });
+  assert.match(said, /sisa -Rp 5\.000/);
+});
+
+test('people added later are charged too, earlier open rows are not touched', async () => {
+  const { invoice } = await bill([row(ANI, 15000), row(BUDI, 5000)]);
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 100000);
+  let said;
+  await simple.handleAddPeopleSubmit({
+    customId: `add_people_modal_${invoice.id}`, user: OWNER, client, guild, deferReply: async () => {}, editReply: async (p) => { said = p.content; },
+    fields: { getTextInputValue: (k) => ({ user_mentions: `<@${ANI.id}>`, amount: '7k', notes: '' })[k] },
+  });
+  assert.deepEqual(db.getInvoice(invoice.id).participants.map((p) => !!p.paid), [false, false, true]);
+  assert.match(said, /kepotong Rp 7\.000/);
+});
+
+test('a person without Discord is matched by name, and by alias', async () => {
+  D.addEntry(OWNER.id, { userId: null, name: 'Pak Joko' }, 50000);
+  db.addNameAlias('Pak Joko', 'Joko');
+  await bill([{ username: 'joko', amount: 10000 }, { username: 'Jokowi', amount: 10000 }]);
+  assert.equal(bal(OWNER, 'Pak Joko'), 40000);
+});
+
+test('/deposit: fill in, see it, add, take out, with a DM each time', async () => {
+  await bill([row(ANI, 5000)]);
+  dms = [];
+  const home = [];
+  await cmd.handleDeposit({ user: OWNER, reply: async (p) => home.push(p) });
+  assert.ok(home[0].ephemeral);
+  assert.match(flat(home[0]), /Belum ada/);
+  const form = (await act(OWNER, 'dep|new')).modal;
+  assert.match(JSON.stringify(form), new RegExp(`u:${ANI.id}`));
+
+  const r = await act(OWNER, 'dep|newform', { fields: { person: [`u:${ANI.id}`], name: '', amount: '100k' } });
+  assert.match(flat(r.update), /Rp 100\.000 masuk[^]*Tagihan lama yang belum dibayar: 1, total Rp 5\.000/);
+  assert.match(dms[0][1], /nambah Rp 100\.000/);
+  const [{ id }] = D.summary(OWNER.id, 'owner').held;
+  assert.match(flat((await act(OWNER, 'dep|pick', { values: [id] })).update), /100\.000/);
+  await act(OWNER, `dep|addform|${id}`, { fields: { amount: '50.000' } });
+  assert.equal(bal(OWNER, 'ani'), 150000);
+  assert.match((await act(OWNER, `dep|takeform|${id}`, { fields: { amount: '200k' } })).reply.content, /cuma Rp 150\.000/);
+  await act(OWNER, `dep|takeform|${id}`, { fields: { amount: '150k' } });
+  assert.equal(bal(OWNER, 'ani'), 0);
+  assert.equal(D.summary(ANI.id, 'ani').mine.length, 1); // the depositor sees it as well
+  dms = [];
+  await bill([row(ANI, 5000)]);
+  assert.doesNotMatch(dms[0][1], /Deposit/); // taken back in full: not mentioned any more
+});
+
+test('bad input saves nothing', async () => {
+  for (const fields of [{ name: 'x', amount: 'seratus' }, { name: '', amount: '10k' }, { person: [`n:x`], name: 'y', amount: '10k' }]) {
+    assert.ok((await act(OWNER, 'dep|newform', { fields })).reply.ephemeral);
+  }
+  assert.equal(D.summary(OWNER.id, 'owner').held.length, 0);
+});
+
+test('only the holder can change an account', async () => {
+  const { account } = D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 100000);
+  for (const a of ['add', 'take', 'addform', 'takeform', 'old']) {
+    const r = await act(ANI, `dep|${a}|${account.id}`, { fields: { amount: '10k' } });
+    assert.match(r.reply.content, /cuma yang megang/);
+  }
+  assert.doesNotMatch(flat((await act(ANI, 'dep|pick', { values: [account.id] })).update), /riwayat|Tambah/);
+  assert.equal(bal(OWNER, 'ani'), 100000);
+});
+
+test('older bills are only paid when asked, oldest first, and their cards are redrawn', async () => {
+  const a = await bill([row(ANI, 15000)], OWNER, 'Satu');
+  await settle();
+  const b = await bill([row(ANI, 15000)], OWNER, 'Dua');
+  const { account } = D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 20000);
+  assert.equal(db.getInvoice(a.invoice.id).participants[0].paid, false);
+  dms = [];
+  const r = await act(OWNER, `dep|old|${account.id}`);
+  assert.match(flat(r.edit), /1 tagihan lama lunas, kepotong Rp 15\.000/);
+  assert.equal(db.getInvoice(a.invoice.id).participants[0].paid, true);
+  assert.equal(db.getInvoice(b.invoice.id).participants[0].paid, false);
+  assert.match(flat(edits.get(a.invoice.messageId)), /✅ deposit/);
+  assert.match(dms[0][1], /Satu: Rp 15\.000[^]*Rp 5\.000/);
+});
+
+test('balance estimate counts the deposit when it came in, not again when a bill eats it', async () => {
+  const fin = require('../lib/bca-finance.cjs');
+  const now = Date.UTC(2026, 11, 28, 5);
+  const ledger = { txs: [], incomes: [], statements: { '2026-11': { rows: [], summary: { closing: 1000000 } } } };
+  const est = () => fin.estimateBalance(now, ledger).siggyIn;
+  assert.equal(est(), 0);
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 100000, Date.UTC(2026, 11, 20));
+  assert.equal(est(), 100000);
+  await bill([row(ANI, 15000)]);
+  assert.equal(est(), 100000);
+});
+
+test('other writers of the bills file keep the deposits', () => {
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 100000);
+  db.createInvoice('1', '55', OWNER, 'x', '2026-12-28');
+  db.addNameAlias('a', 'b');
+  assert.equal(bal(OWNER, 'ani'), 100000);
+});

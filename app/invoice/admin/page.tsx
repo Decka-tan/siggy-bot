@@ -96,6 +96,7 @@ async function markPaidAction(formData: FormData) {
     const p = db.invoices?.[invoiceId]?.participants?.[index];
     if (!p) return false;
     p.paid = isPaid;
+    if (!isPaid) delete p.deposit; // back on their deposit (discord-bot/utils/deposit-db.cjs)
     writeFileAtomic(dbPath, JSON.stringify(db, null, 2));
     return true;
   });

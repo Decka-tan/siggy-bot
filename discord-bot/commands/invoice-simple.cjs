@@ -230,6 +230,8 @@ async function processInvoiceCreateModal(interaction) {
     try { rewards = require('../utils/gif-collection.cjs').applyLunchRewards(finalInvoice); }
     catch (e) { console.error(`[Invoice] GIF reward on ${finalInvoice.id} failed:`, e.message); }
 
+    const deposits = payFromDeposits(finalInvoice);
+
     const embed = renderInvoiceEmbed(finalInvoice);
     const buttons = buildInvoiceComponents(finalInvoice.id);
 
@@ -242,7 +244,8 @@ async function processInvoiceCreateModal(interaction) {
         for (const r of rewards) {
           extra += `\n🍱 <@${r.userId}> gratis Rp ${r.amount.toLocaleString('id-ID')}: hadiah koleksi GIF ${r.category} lengkap`;
         }
-        return extra;
+        extra += require('./deposit.cjs').depositLines(deposits);
+        return extra.slice(0, 1900);
       })(),
       embeds: [embed],
       components: buttons
@@ -253,7 +256,7 @@ async function processInvoiceCreateModal(interaction) {
     updateInvoiceMessage(finalInvoice.id, message.id);
 
     // Send DM notifications to participants
-    await sendInvoiceNotifications(finalInvoice, interaction.guild);
+    await sendInvoiceNotifications(finalInvoice, interaction.guild, deposits);
   } catch (err) {
     console.error(`[Invoice] ${finalInvoice.id} tersimpan tapi gagal ditampilkan:`, err);
     await interaction.editReply({
@@ -268,7 +271,7 @@ async function processInvoiceCreateModal(interaction) {
 /**
  * Create an invoice and post its card in a channel, for callers that have no /invoice-create form
  * to answer (nitip). Throws when the card can't be posted, and then leaves no invoice behind.
- * Returns { invoice, rewards }.
+ * Returns { invoice, rewards, deposits }.
  */
 async function createAndPostInvoice({ guild, channelId, creator, title, date, participants }) {
   // Reach the channel first: nothing has been written if this fails.
@@ -288,13 +291,44 @@ async function createAndPostInvoice({ guild, channelId, creator, title, date, pa
 
   // From here the bill exists and is visible, so nothing below may undo it.
   const invoice = getInvoice(id);
+  let deposits = [];
   try {
     rewards = require('../utils/gif-collection.cjs').applyLunchRewards(invoice);
-    if (rewards.length) await channel.messages.edit(invoice.messageId, { embeds: [renderInvoiceEmbed(invoice)] });
   } catch (e) { console.error(`[Invoice] GIF reward on ${id} failed:`, e.message); }
+  deposits = payFromDeposits(invoice);
+  if (rewards.length || deposits.some((d) => d.paid)) {
+    try { await channel.messages.edit(invoice.messageId, { embeds: [renderInvoiceEmbed(invoice)] }); }
+    catch (e) { console.error(`[Invoice] card of ${id} not updated:`, e.message); }
+  }
   // DMs go out one by one; don't keep the person who clicked waiting for them.
-  sendInvoiceNotifications(invoice, guild).catch((e) => console.error(`[Invoice] DMs for ${id} failed:`, e.message));
-  return { invoice, rewards };
+  sendInvoiceNotifications(invoice, guild, deposits).catch((e) => console.error(`[Invoice] DMs for ${id} failed:`, e.message));
+  return { invoice, rewards, deposits };
+}
+
+/**
+ * Pay a bill's open rows from deposits its creator holds (utils/deposit-db.cjs), after the free
+ * lunches so those are not charged. Updates `invoice` too. Never throws: without it the row just
+ * stays unpaid.
+ */
+function payFromDeposits(invoice, indexes = null) {
+  try {
+    const results = require('../utils/deposit-db.cjs').applyDeposits(invoice.id, indexes);
+    if (results.some((r) => r.paid)) invoice.participants = getInvoice(invoice.id).participants;
+    return results;
+  } catch (e) {
+    console.error(`[Invoice] deposit on ${invoice.id} failed:`, e.message);
+    return [];
+  }
+}
+
+/** Redraw a bill's card where it is. */
+async function redrawInvoice(client, invoiceId) {
+  const invoice = getInvoice(invoiceId);
+  if (!invoice?.messageId || !invoice.channelId) return;
+  try {
+    const channel = await client.channels.fetch(invoice.channelId);
+    await channel.messages.edit(invoice.messageId, { embeds: [renderInvoiceEmbed(invoice)], components: buildInvoiceComponents(invoiceId) });
+  } catch (e) { console.error(`[Invoice] card of ${invoiceId} not updated:`, e.message); }
 }
 
 /**
@@ -384,15 +418,15 @@ async function matchParticipantsToGuild(invoice, guild) {
 /**
  * Send DM notifications to invoice participants
  */
-async function sendInvoiceNotifications(invoice, guild) {
+async function sendInvoiceNotifications(invoice, guild, deposits = []) {
   const { newInvoiceText } = require('../utils/invoice-dm.cjs');
   const notices = [];
-  for (const participant of invoice.participants) {
+  for (const [index, participant] of invoice.participants.entries()) {
     if (participant.userId && participant.userId.startsWith && !participant.userId.startsWith('unknown_')) {
       try {
         const user = await guild.client.users.fetch(participant.userId);
         if (user && !user.bot) {
-          const sent = await user.send({ content: newInvoiceText(invoice, participant.amount) });
+          const sent = await user.send({ content: newInvoiceText(invoice, participant.amount, deposits.find((d) => d.index === index)) });
           notices.push({ userId: participant.userId, channelId: sent.channelId, messageId: sent.id });
         }
       } catch (err) {
@@ -535,7 +569,7 @@ function renderInvoiceEmbed(invoice) {
   // One list in entry order with a tick per person. The owed/settled columns
   // tried before read worse to the people using it (Discord, 2 Nov).
   const list = participants
-    .map((p, i) => `${i + 1}. **${p.username || 'Unknown'}** · ${rp(p.amount)} ${p.paid ? '✅' : '⏳'}${note(p)}`)
+    .map((p, i) => `${i + 1}. **${p.username || 'Unknown'}** · ${rp(p.amount)} ${p.paid ? (p.deposit ? '✅ deposit' : '✅') : '⏳'}${note(p)}`)
     .join('\n');
 
   return new EmbedBuilder()
@@ -1174,6 +1208,8 @@ async function handleAddPeopleSubmit(interaction) {
     const result = addParticipants(invoiceId, participants);
 
     if (!result.success) return interaction.editReply({ content: `❌ Gagal: ${result.error}` });
+    const before = invoice.participants.length;
+    const deposits = payFromDeposits(result.invoice, result.invoice.participants.map((_, i) => i).filter((i) => i >= before));
 
     // DELETE OLD, SEND NEW
     const updated = getInvoice(invoiceId);
@@ -1193,7 +1229,7 @@ async function handleAddPeopleSubmit(interaction) {
       } catch (e) { console.error('Add re-send err:', e); }
     }
 
-    return interaction.editReply({ content: `✅ Berhasil menambahkan ${participants.length} orang!` });
+    return interaction.editReply({ content: `✅ Berhasil menambahkan ${participants.length} orang!${require('./deposit.cjs').depositLines(deposits)}`.slice(0, 1900) });
   } catch (error) {
     console.error('Add people submit error:', error);
     await interaction.reply({ content: `❌ Error: ${error.message}`, ephemeral: true }).catch(() => {});
@@ -1259,6 +1295,8 @@ async function handleInvoiceEditSubmit(interaction) {
   const { editParticipant, updateInvoiceMessage } = require('../utils/invoice-db.cjs');
   const result = editParticipant(invoiceId, index, { username: name, amount });
   if (!result.success) return interaction.editReply({ content: `❌ ${result.error}` });
+  // The bill moved to another person, who may have a deposit of their own.
+  const deposits = result.depositReturned ? payFromDeposits(result.invoice, [index]) : [];
 
   const updated = getInvoice(invoiceId);
   if (updated.messageId && updated.channelId) {
@@ -1281,7 +1319,12 @@ async function handleInvoiceEditSubmit(interaction) {
   const changes = [];
   if (before.username !== after.username) changes.push(`nama **${before.username}** → **${after.username}**`);
   if (Number(before.amount) !== Number(after.amount)) changes.push(`nominal ${rp(before.amount)} → ${rp(after.amount)}`);
-  return interaction.editReply({ content: changes.length ? `✅ Diubah: ${changes.join(', ')}.` : 'Gak ada yang berubah.' });
+  const row = updated.participants[index];
+  const left = row?.deposit && !result.depositReturned && Number(before.amount) !== Number(after.amount)
+    ? require('../utils/deposit-db.cjs').view(invoice.creator.id, row.deposit) : null;
+  if (left) changes.push(`deposit ikut nyesuain, sisa ${left.balance < 0 ? '-' : ''}${rp(Math.abs(left.balance))}`);
+  const refund = result.depositReturned ? `\n💰 Deposit **${before.username}** balik lagi.` : '';
+  return interaction.editReply({ content: changes.length ? `✅ Diubah: ${changes.join(', ')}.${refund}${require('./deposit.cjs').depositLines(deposits)}` : 'Gak ada yang berubah.' });
 }
 
 /**
@@ -2000,6 +2043,7 @@ module.exports = {
   handleMarkPaidSelect,
   handleAddPeopleSubmit,
   refreshInvoiceMessage,
+  redrawInvoice,
   buildMarkPaidComponent,
   sendInvoiceNotifications,
   sendPaidNotification,

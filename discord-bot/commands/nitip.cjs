@@ -574,14 +574,14 @@ async function submitBill(interaction, s) {
 
   const channelId = INVOICE_CHANNEL[s.guildId] || s.channelId;
   try {
-    const { invoice, rewards } = await require('./invoice-simple.cjs').createAndPostInvoice({
+    const { invoice, rewards, deposits } = await require('./invoice-simple.cjs').createAndPostInvoice({
       guild: interaction.guild, channelId, creator: { id: interaction.user.id, username: interaction.user.username },
       title: N.clean(draft.title) || 'Makan siang', date: N.wibDate(s.createdAt), participants: parsed.participants,
     });
     const done = N.finishBilling(s.id, invoice.id);
     await refreshCard(interaction.client, s.id);
     const link = `https://discord.com/channels/${s.guildId}/${channelId}/${invoice.messageId}`;
-    const gifts = rewards.map((r) => `\n<@${r.userId}> gratis ${N.rp(r.amount)}, hadiah koleksi GIF ${r.category}.`).join('');
+    const gifts = rewards.map((r) => `\n<@${r.userId}> gratis ${N.rp(r.amount)}, hadiah koleksi GIF ${r.category}.`).join('') + require('./deposit.cjs').depositLines(deposits);
     return interaction.editReply({ ...managePanel(done.session, `Tagihannya jadi: ${link}${gifts}`), ephemeral: undefined });
   } catch (e) {
     console.error(`[Nitip] bill for ${s.id} failed:`, e);

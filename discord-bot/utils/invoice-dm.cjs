@@ -17,22 +17,32 @@ const SEARCH_LIMIT = 100;
 const isRealUser = (id) => id && !String(id).startsWith('unknown_');
 const rupiah = (n) => (isNaN(n) ? 0 : Number(n)).toLocaleString('id-ID');
 
-function newInvoiceText(invoice, amount) {
+const PAY_NOTE = '_Silakan lunasi secepatnya. Terima kasih!_';
+const DEPOSIT_NOTE = '_Udah lunas, kepotong dari deposit kamu.';
+
+/** deposit = this row's result from deposit-db applyDeposits, if the person has a deposit. */
+function newInvoiceText(invoice, amount, deposit = null) {
+  const money = (n) => `${n < 0 ? '-' : ''}Rp ${rupiah(Math.abs(n))}`;
+  const note = !deposit ? PAY_NOTE
+    : deposit.paid ? `${DEPOSIT_NOTE} Sisa saldo: ${money(deposit.balance)}_`
+      : `💰 Deposit kamu tinggal ${money(deposit.balance)}, gak cukup, jadi belum kepotong.\n\n${PAY_NOTE}`;
   return `${NEW_INVOICE_HEADER}\n\n` +
     `Kamu ditambahkan ke invoice: **${invoice.title || 'Untitled'}**\n` +
     `💰 Jumlah: Rp ${rupiah(amount)}\n` +
     `📅 Tanggal: ${invoice.date}\n` +
     `👤 Dibuat oleh: ${invoice.creator.username}\n\n` +
-    `_Silakan lunasi secepatnya. Terima kasih!_`;
+    note;
 }
 
 const CANCELLED_NOTE = '_Invoice ini udah dihapus sama pembuatnya, gak perlu dibayar._';
+const REFUNDED_NOTE = '_Invoice ini udah dihapus sama pembuatnya, deposit kamu balik lagi._';
 
 /** Turn the original DM into the cancelled one, keeping the figures the person saw. */
 function cancelledText(original) {
   return original
     .replace(NEW_INVOICE_HEADER, '🗑️ **Invoice Dihapus**')
-    .replace(/_Silakan lunasi[^\n]*_\s*$/, CANCELLED_NOTE);
+    .replace(/_Silakan lunasi[^\n]*_\s*$/, CANCELLED_NOTE)
+    .replace(/_Udah lunas, kepotong dari deposit[^\n]*_\s*$/, REFUNDED_NOTE);
 }
 
 /** Find the old "Invoice Baru" DM for an invoice that has no stored message id. */

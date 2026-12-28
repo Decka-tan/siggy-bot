@@ -58,6 +58,7 @@ const {
   paymentCommands,
 } = require('./commands/payment.cjs');
 const nitip = require('./commands/nitip.cjs');
+const deposit = require('./commands/deposit.cjs');
 const moneyCard = require('./lib/money-card.cjs');
 
 const {
@@ -209,7 +210,7 @@ async function handleHelp(interaction) {
     .setColor(0xf5b301)
     .setTitle('Siggy')
     .addFields(
-      { name: '🧾 Tagihan', value: '`/invoice-create` | `/bayar` | `/invoice-owe` | `/invoice-recap` | `/invoice-search` | `/invoice-analytics` | `/invoice-delete` | `/invoice-merge` | `/invoice-link` | `/payment-set` | `/invoice-refresh` | `/invoice-remind`', inline: false },
+      { name: '🧾 Tagihan', value: '`/invoice-create` | `/bayar` | `/invoice-owe` | `/invoice-recap` | `/invoice-search` | `/invoice-analytics` | `/invoice-delete` | `/invoice-merge` | `/invoice-link` | `/payment-set` | `/invoice-refresh` | `/invoice-remind` | `/deposit`', inline: false },
       { name: '🍱 Nitip makan', value: '`/nitip` | `/nitip-menu`', inline: false },
       { name: '🐌 Lainnya', value: '`/mood` | `/koleksi` | `/help`', inline: false },
     )
@@ -264,7 +265,7 @@ async function registerCommands() {
   // run unconditionally on every boot, so a restart loop (the VPS has OOM'd
   // before) could burn the quota and leave the server with no slash commands.
   // Register only when the definitions actually changed.
-  const invoiceAndPaymentCommands = [...invoiceCommandsSimple, ...paymentCommands, ...nitip.nitipCommands];
+  const invoiceAndPaymentCommands = [...invoiceCommandsSimple, ...paymentCommands, ...nitip.nitipCommands, ...deposit.depositCommands];
   const SIGNATURE_FILE = path.join(
     process.env.DATA_DIR || path.join(__dirname, 'data'),
     'command-signature.json',
@@ -585,6 +586,7 @@ client.on('interactionCreate', async (interaction) => {
         case 'bayar': await handleBayar(interaction); break;
         case 'nitip': await nitip.handleNitip(interaction); break;
         case 'nitip-menu': await nitip.handleNitipMenu(interaction); break;
+        case 'deposit': await deposit.handleDeposit(interaction); break;
         case 'koleksi':
           await handleKoleksi(interaction);
           break;
@@ -594,6 +596,8 @@ client.on('interactionCreate', async (interaction) => {
 
     // Food orders: every button, select and form of commands/nitip.cjs.
     if (interaction.customId?.startsWith(nitip.PREFIX)) return await nitip.handleNitipInteraction(interaction);
+    // Deposits: every button, select and form of commands/deposit.cjs.
+    if (interaction.customId?.startsWith(deposit.PREFIX)) return await deposit.handleDepositInteraction(interaction);
     // Category menu and form on the owner's money cards.
     if (interaction.customId?.startsWith(moneyCard.CATEGORY)) return await moneyCard.handleCategory(interaction);
 

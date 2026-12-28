@@ -1317,10 +1317,15 @@ function siggyBills() {
       const people = (i.participants || [])
         .map((p, idx) => ({ p, idx }))
         .filter(({ p }) => String(p.userId || '') !== owner)
-        .map(({ p, idx }) => ({ name: p.username, amount: Number(p.amount) || 0, paid: !!p.paid, idx }));
+        .map(({ p, idx }) => ({ name: p.username, amount: Number(p.amount) || 0, paid: !!p.paid, idx, ...(p.deposit ? { deposit: true } : {}) }));
       return { id: i.id, at, title: i.title || '(tanpa judul)', people, total: Number(i.totalAmount) || 0 };
     })
     .filter((b) => b.people.length);
+}
+
+function depositsIn(since, until) {
+  try { return require('../utils/deposit-db.cjs').movedBetween(require('../utils/invoice-db.cjs').readDB(), env().ownerId, since, until); }
+  catch (e) { console.error('[BCA] deposits read failed:', e.message); return 0; }
 }
 
 function billSums(bills) {
@@ -1409,7 +1414,8 @@ function estimateBalance(now = Date.now(), ledger = loadLedger(), bills = siggyB
   // Debits the bank listed that never came by email (debit card, ATM, auto-debit).
   const liveOut = view.filter((r) => r.dir === 'out' && !r.dupEmail && !r.refunded && !r.inStatement && r.at >= since && r.at <= now);
   const out = outRows.reduce((s, t) => s + t.amount, 0) + liveOut.reduce((s, r) => s + r.amount, 0);
-  const siggyIn = billSums(bills.filter((b) => b.at >= since && b.at <= now)).paid;
+  // A bill paid from a deposit brought no money in that day; the deposit itself did.
+  const siggyIn = billSums(bills.filter((b) => b.at >= since && b.at <= now).map((b) => ({ ...b, people: b.people.filter((p) => !p.deposit) }))).paid + depositsIn(since, now);
   const estimate = last.summary.closing + incomeTotal + siggyIn - out;
   return { source: 'estimate', asOf: lastKey, closing: last.summary.closing, incomes, siggyIn, out, outCount: outRows.length + liveOut.length, estimate };
 }

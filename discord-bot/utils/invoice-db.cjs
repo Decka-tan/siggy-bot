@@ -213,7 +213,10 @@ function editParticipant(invoiceId, index, { username, amount }) {
   if (!Number.isFinite(value) || value <= 0) return { success: false, error: 'Jumlah tidak valid' };
 
   const before = { username: p.username, amount: p.amount };
+  let depositReturned = false;
   if (name.toLowerCase() !== String(p.username || '').toLowerCase().trim()) {
+    // Someone else's bill now: the first person's deposit must not pay for it.
+    if (p.deposit) { p.paid = false; delete p.deposit; depositReturned = true; }
     p.username = name;
     p.userId = resolveUserIdFromName(name) || `unknown_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 5)}`;
   }
@@ -221,7 +224,7 @@ function editParticipant(invoiceId, index, { username, amount }) {
   invoice.totalAmount = invoice.participants.reduce((sum, x) => sum + (Number(x.amount) || 0), 0);
 
   writeDB(db);
-  return { success: true, before, after: { username: p.username, amount: p.amount }, invoice };
+  return { success: true, before, after: { username: p.username, amount: p.amount }, depositReturned, invoice };
 }
 
 /**
@@ -588,6 +591,7 @@ function markParticipantPaid(invoiceId, userId, paid = true) {
   }
 
   participant.paid = paid;
+  if (!paid) delete participant.deposit; // back on their deposit (utils/deposit-db.cjs)
 
   writeDB(db);
 
@@ -606,6 +610,7 @@ function markParticipantPaidByIndex(invoiceId, idx, paid = true) {
   const participant = invoice.participants[idx];
   if (!participant) return { success: false, error: 'Participant index out of range' };
   participant.paid = paid;
+  if (!paid) delete participant.deposit; // back on their deposit (utils/deposit-db.cjs)
   writeDB(db);
   return { success: true, invoice };
 }
@@ -700,4 +705,5 @@ module.exports = {
   getAllDebtors,
   calculateTotalOwed,
   readDB,
+  resolveUserIdFromName,
 };

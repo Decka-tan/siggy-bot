@@ -1,0 +1,183 @@
+/**
+ * DEPOSITS: money someone hands a bill maker up front, eaten by their later bills.
+ *
+ * Kept in invoices.json (`deposits`), because taking money off and ticking the bill have to be
+ * one write under one lock:
+ *   deposits: { <id>: { id, ownerId, userId|null, name, entries: [{ amount, at }] } }
+ * ownerId = who holds the money (the bill's creator). entries = money in (+) and out (-).
+ *
+ * A bill row paid from a deposit carries `deposit: <id>`. The balance is never stored, it is
+ * entries minus those rows. So deleting a bill, unticking a row or fixing its amount puts the
+ * balance right by itself, from the bot and from the web alike.
+ */
+const invoiceDb = require('./invoice-db.cjs');
+
+const isId = (v) => /^\d{17,20}$/.test(String(v || ''));
+const num = (v) => Number(v) || 0;
+const lower = (s) => String(s || '').toLowerCase().trim();
+
+function rowsOf(db, id) {
+  const rows = [];
+  for (const invoice of Object.values(db.invoices || {})) {
+    (invoice.participants || []).forEach((p, index) => { if (p.paid && p.deposit === id) rows.push({ invoice, p, index }); });
+  }
+  return rows;
+}
+
+const balanceOf = (db, account) =>
+  account.entries.reduce((t, e) => t + num(e.amount), 0) - rowsOf(db, account.id).reduce((t, r) => t + num(r.p.amount), 0);
+
+/** Same person? By Discord id when both sides have one, else by name (aliases count). */
+function matcher(db) {
+  const ids = new Map();
+  const idOf = (userId, name) => {
+    if (isId(userId)) return String(userId);
+    const key = lower(name);
+    if (!ids.has(key)) ids.set(key, key ? invoiceDb.resolveUserIdFromName(key) : null);
+    return ids.get(key);
+  };
+  const nameOf = (name) => lower(invoiceDb.getCanonicalName(String(name || ''), db));
+  return (a, b) => {
+    const [x, y] = [idOf(a.userId, a.name), idOf(b.userId, b.name)];
+    return x && y ? x === y : !!nameOf(a.name) && nameOf(a.name) === nameOf(b.name);
+  };
+}
+
+const personOf = (p) => ({ userId: p.userId, name: p.username });
+const accountsOf = (db, ownerId) => Object.values(db.deposits || {}).filter((a) => a.ownerId === String(ownerId));
+
+/** Money in (+) or out (-). Opens the account on the first deposit. Returns { account, balance } or { error, balance }. */
+function addEntry(ownerId, person, amount, at = Date.now()) {
+  const value = Math.round(num(amount));
+  if (!value) return { error: 'amount' };
+  if (!isId(person.userId) && !lower(person.name)) return { error: 'person' };
+  let out;
+  const saved = invoiceDb.updateDB((db) => {
+    db.deposits ||= {};
+    const same = matcher(db);
+    let account = accountsOf(db, ownerId).find((a) => same(a, person));
+    if (!account) {
+      if (value < 0) { out = { error: 'balance', balance: 0 }; return false; }
+      const id = `dep_${at}_${Math.random().toString(36).slice(2, 7)}`;
+      account = db.deposits[id] = { id, ownerId: String(ownerId), userId: isId(person.userId) ? String(person.userId) : invoiceDb.resolveUserIdFromName(person.name), name: String(person.name).trim(), entries: [] };
+    }
+    const before = balanceOf(db, account);
+    if (value < 0 && before + value < 0) { out = { error: 'balance', balance: before }; return false; }
+    account.entries.push({ amount: value, at });
+    out = { account, balance: before + value };
+  });
+  return saved === false && !out?.error ? { error: 'save' } : out;
+}
+
+/** Take one unpaid row off its owner's deposit. Changes `db`; returns what happened, or null without a deposit. */
+function payRow(db, invoice, index, same) {
+  const p = invoice.participants[index];
+  const ownerId = invoice.creator?.id;
+  if (!p || p.paid || !isId(ownerId) || String(p.userId) === ownerId) return null;
+  const account = accountsOf(db, ownerId).find((a) => same(a, personOf(p)));
+  if (!account) return null;
+  const balance = balanceOf(db, account);
+  const row = { invoiceId: invoice.id, title: invoice.title, index, userId: p.userId, username: p.username, amount: num(p.amount), account: account.id };
+  if (balance < row.amount) {
+    // Taken back in full: they are done with deposits, don't mention it on every bill.
+    if (balance <= 0 && account.entries[account.entries.length - 1]?.amount < 0) return null;
+    return { ...row, paid: false, balance };
+  }
+  p.paid = true;
+  p.deposit = account.id;
+  return { ...row, paid: true, balance: balance - row.amount };
+}
+
+/**
+ * Pay a bill's open rows from deposits held by its creator. A row is paid in full or left alone.
+ * `indexes` limits it to those rows. Returns [{ index, userId, username, amount, paid, balance }].
+ */
+function applyDeposits(invoiceId, indexes = null) {
+  const out = [];
+  const saved = invoiceDb.updateDB((db) => {
+    const invoice = db.invoices[invoiceId];
+    if (!invoice || !accountsOf(db, invoice.creator?.id).length) return false;
+    const same = matcher(db);
+    invoice.participants.forEach((_, i) => {
+      const r = !indexes || indexes.includes(i) ? payRow(db, invoice, i, same) : null;
+      if (r) out.push(r);
+    });
+    if (!out.some((r) => r.paid)) return false;
+  });
+  return saved === false ? out.filter((r) => !r.paid) : out;
+}
+
+/** This person's open rows on the owner's bills, oldest first. */
+function openRows(db, account) {
+  const same = matcher(db);
+  return Object.values(db.invoices || {})
+    .filter((i) => i.creator?.id === account.ownerId)
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .flatMap((invoice) => (invoice.participants || []).map((p, index) => ({ invoice, p, index })))
+    .filter(({ p }) => !p.paid && String(p.userId) !== account.ownerId && same(account, personOf(p)));
+}
+
+/** Pay older bills too, oldest first, as far as the balance goes. Only when the owner asks for it. */
+function payOpenRows(ownerId, accountId) {
+  const out = [];
+  const saved = invoiceDb.updateDB((db) => {
+    const account = db.deposits?.[accountId];
+    if (!account || account.ownerId !== String(ownerId)) return false;
+    const same = matcher(db);
+    for (const { invoice, index } of openRows(db, account)) {
+      const r = payRow(db, invoice, index, same);
+      if (r?.paid) out.push(r);
+    }
+    if (!out.length) return false;
+  });
+  return saved === false ? [] : out;
+}
+
+/** One account of this owner, with its balance, history (newest first) and open bills. */
+function view(ownerId, accountId) {
+  const db = invoiceDb.readDB();
+  const account = db.deposits?.[accountId];
+  if (!account || account.ownerId !== String(ownerId)) return null;
+  const open = openRows(db, account);
+  const history = [
+    ...account.entries.map((e) => ({ at: e.at, amount: num(e.amount), title: null })),
+    ...rowsOf(db, account.id).map(({ invoice, p }) => ({ at: invoice.createdAt, amount: -num(p.amount), title: invoice.title || 'Tagihan' })),
+  ].sort((a, b) => b.at - a.at);
+  return { account, balance: balanceOf(db, account), history, open: { count: open.length, total: open.reduce((t, r) => t + num(r.p.amount), 0) } };
+}
+
+/** Accounts this user holds for others, and what they have with others. */
+function summary(userId, name) {
+  const db = invoiceDb.readDB();
+  const same = matcher(db);
+  const withBalance = (a) => ({ ...a, balance: balanceOf(db, a) });
+  const ownerNames = new Map(Object.values(db.invoices).map((i) => [i.creator?.id, i.creator?.username]));
+  return {
+    held: accountsOf(db, userId).map(withBalance).sort((a, b) => a.name.localeCompare(b.name)),
+    mine: Object.values(db.deposits || {}).filter((a) => a.ownerId !== String(userId) && same(a, { userId, name }))
+      .map((a) => ({ ...withBalance(a), ownerName: ownerNames.get(a.ownerId) || null })),
+  };
+}
+
+/** People on this owner's bills, latest first: [{ userId|null, name }]. */
+function knownPeople(ownerId, max = 25) {
+  const db = invoiceDb.readDB();
+  const seen = new Map();
+  const bills = Object.values(db.invoices).filter((i) => i.creator?.id === String(ownerId)).sort((a, b) => b.createdAt - a.createdAt);
+  for (const i of bills) {
+    for (const p of i.participants || []) {
+      if (!lower(p.username) || String(p.userId) === String(ownerId)) continue;
+      const userId = isId(p.userId) ? String(p.userId) : invoiceDb.resolveUserIdFromName(p.username);
+      const key = userId || lower(invoiceDb.getCanonicalName(p.username, db));
+      if (!seen.has(key)) seen.set(key, { userId, name: p.username });
+      if (seen.size >= max) return [...seen.values()];
+    }
+  }
+  return [...seen.values()];
+}
+
+/** Deposit money that came in (or went back) for this owner in a time window. */
+const movedBetween = (db, ownerId, since, until) => accountsOf(db, ownerId)
+  .flatMap((a) => a.entries).filter((e) => e.at >= since && e.at <= until).reduce((t, e) => t + num(e.amount), 0);
+
+module.exports = { addEntry, applyDeposits, payOpenRows, view, summary, knownPeople, movedBetween, isId };

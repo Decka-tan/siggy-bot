@@ -10,6 +10,7 @@ export type InvoiceParticipant = {
   amount: number;
   paid?: boolean;
   notes?: string | null;
+  deposit?: string; // paid from this deposit, see discord-bot/utils/deposit-db.cjs
 };
 
 export type InvoiceRecord = {
