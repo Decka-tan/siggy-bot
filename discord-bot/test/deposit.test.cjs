@@ -219,6 +219,13 @@ test('balance estimate counts the deposit when it came in, not again when a bill
   assert.equal(est(), 100000);
 });
 
+test('one person billed with and without their Discord id is listed once; the owner is not listed', async () => {
+  await bill([{ userId: ANI.id, username: 'Ani', amount: 1000 }, row(OWNER, 1000)]);
+  await bill([{ userId: 'unknown_1', username: 'ani', amount: 1000 }]);
+  assert.deepEqual(D.knownPeople(OWNER.id), [{ userId: ANI.id, name: 'ani' }]);
+  assert.equal(D.addEntry(OWNER.id, { userId: OWNER.id, name: 'owner' }, 1000).error, 'self');
+});
+
 test('other writers of the bills file keep the deposits', () => {
   D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 100000);
   db.createInvoice('1', '55', OWNER, 'x', '2026-12-28');

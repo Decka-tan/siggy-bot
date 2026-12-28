@@ -51,6 +51,7 @@ function addEntry(ownerId, person, amount, at = Date.now()) {
   const value = Math.round(num(amount));
   if (!value) return { error: 'amount' };
   if (!isId(person.userId) && !lower(person.name)) return { error: 'person' };
+  if ((isId(person.userId) ? String(person.userId) : invoiceDb.resolveUserIdFromName(person.name)) === String(ownerId)) return { error: 'self' };
   let out;
   const saved = invoiceDb.updateDB((db) => {
     db.deposits ||= {};
@@ -162,18 +163,23 @@ function summary(userId, name) {
 /** People on this owner's bills, latest first: [{ userId|null, name }]. */
 function knownPeople(ownerId, max = 25) {
   const db = invoiceDb.readDB();
-  const seen = new Map();
+  const same = matcher(db);
+  const seen = [];
+  const names = new Set(); // most rows repeat a name already handled
   const bills = Object.values(db.invoices).filter((i) => i.creator?.id === String(ownerId)).sort((a, b) => b.createdAt - a.createdAt);
   for (const i of bills) {
     for (const p of i.participants || []) {
-      if (!lower(p.username) || String(p.userId) === String(ownerId)) continue;
+      const key = `${isId(p.userId) ? p.userId : ''}|${lower(p.username)}`;
+      if (!lower(p.username) || names.has(key)) continue;
+      names.add(key);
       const userId = isId(p.userId) ? String(p.userId) : invoiceDb.resolveUserIdFromName(p.username);
-      const key = userId || lower(invoiceDb.getCanonicalName(p.username, db));
-      if (!seen.has(key)) seen.set(key, { userId, name: p.username });
-      if (seen.size >= max) return [...seen.values()];
+      if (userId === String(ownerId)) continue; // the owner's own share, whatever name it was typed under
+      const had = seen.find((x) => same(x, { userId, name: p.username }));
+      if (had) had.userId ||= userId;
+      else if (seen.length < max) seen.push({ userId, name: p.username });
     }
   }
-  return [...seen.values()];
+  return seen;
 }
 
 /** Deposit money that came in (or went back) for this owner in a time window. */

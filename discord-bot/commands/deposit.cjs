@@ -102,6 +102,7 @@ async function submitAmount(interaction, person, sign) {
   if (!amount) return refuse(interaction, 'Nominalnya gak kebaca, belum ada yang disimpen. Contoh: 100k atau 100.000.');
   const r = D.addEntry(interaction.user.id, person, sign * amount);
   if (r.error === 'balance') return refuse(interaction, `Saldonya cuma ${rp(r.balance)}, gak bisa dikurangi ${rp(amount)}.`);
+  if (r.error === 'self') return refuse(interaction, 'Itu lo sendiri. Belum ada yang disimpen.');
   if (r.error) return refuse(interaction, 'Gagal kesimpen, saldonya belum berubah. Coba lagi.');
   return saved(interaction, r, sign * amount);
 }
@@ -116,7 +117,6 @@ function submitNew(interaction) {
   if (picked?.startsWith('u:')) person = D.knownPeople(interaction.user.id, Infinity).find((p) => p.userId === picked.slice(2));
   else if (picked) person = { userId: null, name: picked.slice(2) };
   if (!person) return refuse(interaction, 'Orangnya udah gak ada di daftar. Coba buka /deposit lagi.');
-  if (person.userId === interaction.user.id) return refuse(interaction, 'Itu lo sendiri.');
   return submitAmount(interaction, person, 1);
 }
 
