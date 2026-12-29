@@ -179,11 +179,30 @@ async function isBuried(client, channel, s) {
   return from.has(s.messageId) && from.filter((m) => m.author.id !== client.user.id).size >= BURIED;
 }
 
+/**
+ * The first card pinged the roles, and deleting it would take that ping out of everyone's inbox.
+ * It stays as one line that links to wherever the card is now. Naming the roles on an edit keeps
+ * the mention and notifies nobody; leaving them out strips it from the message.
+ */
+async function pointToCard(channel, s) {
+  if (!s.pingCard || s.pingCard.gone || s.pingCard.to === s.messageId) return;
+  const url = `https://discord.com/channels/${s.guildId}/${s.channelId}/${s.messageId}`;
+  const content = `${s.roles.map((r) => `<@&${r}>`).join(' ')}\nMau nitip apa? Kartunya pindah ke bawah: ${url}`;
+  try {
+    await channel.messages.edit(s.pingCard.id, { components: [text(content)], flags: MessageFlags.IsComponentsV2, allowedMentions: { roles: s.roles } });
+    N.setPingCard(s.id, { to: s.messageId });
+  } catch (e) {
+    if (GONE.includes(e.code)) N.setPingCard(s.id, { gone: true });
+    else console.error(`[Nitip] pointing ${s.pingCard.id} to the card failed:`, e.message);
+  }
+}
+
 /** Post the card again at the bottom, pinging nobody. The old one goes only once the new one is up. */
 async function moveCard(channel, s) {
   const payload = cardPayload(s);
   const sent = await channel.send({ ...payload, flags: payload.flags | MessageFlags.SuppressNotifications });
   N.replaceCard(s.id, sent.id);
+  await pointToCard(channel, N.getSession(s.id));
   await dropOldCards(channel, N.getSession(s.id));
 }
 
@@ -203,6 +222,7 @@ async function followChat(client) {
   for (const s of N.liveCards(FOLLOW_MS)) {
     try {
       const channel = await client.channels.fetch(s.channelId);
+      await pointToCard(channel, s);
       if (s.oldCards?.length) await dropOldCards(channel, s);
       if (Date.now() - s.createdAt < FOLLOW_MS && await isBuried(client, channel, s)) await refreshCard(client, s.id);
     } catch (e) { console.error(`[Nitip] following the chat with ${s.id} failed:`, e.message); }
@@ -230,7 +250,9 @@ function refreshCard(client, sid) {
           // Not being able to move it must not cost the update itself.
           const buried = await isBuried(client, channel, s).catch((e) => { console.error(`[Nitip] reading chat for ${sid} failed:`, e.message); return false; });
           const moved = buried && await moveCard(channel, s).then(() => true, (e) => { console.error(`[Nitip] moving ${sid} failed:`, e.message); return false; });
-          if (!moved) await channel.messages.edit(N.getSession(sid).messageId, cardPayload(s));
+          // Only the first card pinged; an edit has to name the roles again or it loses the mention.
+          const now = N.getSession(sid);
+          if (!moved) await channel.messages.edit(now.messageId, { ...cardPayload(s), allowedMentions: s.roles?.length && !now.pingCard ? { roles: s.roles } : { parse: [] } });
         }
       } catch (e) { console.error(`[Nitip] redraw ${sid} failed:`, e.message); }
     } while (job.again);

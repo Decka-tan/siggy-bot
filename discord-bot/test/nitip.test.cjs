@@ -619,9 +619,19 @@ test('an open card moves under the chat once three messages bury it, without pin
   const [card] = cardsSent();
   assert.deepEqual(card.payload.allowedMentions, { parse: [] });
   assert.ok(card.payload.flags & MessageFlags.SuppressNotifications);
-  assert.deepEqual(deleted, ['700']);
   assert.equal(N.getSession(sid).messageId, card.id);
-  assert.equal(N.getSession(sid).oldCards, undefined);
+  // The message that pinged stays, still naming the role, and links to the card.
+  assert.deepEqual(deleted, []);
+  assert.match(textOf(cards.get('700')), new RegExp(`<@&77>[^]*/1/55/${card.id}`));
+  assert.deepEqual(cards.get('700').allowedMentions, { roles: ['77'] });
+  assert.equal(buttonsOf(cards.get('700')).length, 0);
+  // Buried again: the copy in between is deleted, and the link follows.
+  talk(3); await nitip.tick(w.client);
+  assert.deepEqual(deleted, [card.id]);
+  const last = N.getSession(sid).messageId;
+  assert.match(textOf(cards.get('700')), new RegExp(`/55/${last}`));
+  await order(ANI, sid, 0, { m0: ['Paha'] });
+  assert.deepEqual(cards.get(last).allowedMentions, { parse: [] });
 });
 
 test('an order moves a buried card at once, shows the order, and later edits go to the new card', async () => {
@@ -634,6 +644,20 @@ test('an order moves a buried card at once, shows the order, and later edits go 
   assert.equal(cardsSent().length, 1);
   const { messageId } = N.getSession(sid);
   assert.match(textOf(cards.get(messageId) || cardsSent()[0].payload), /3 orang/);
+});
+
+test('an order on the first card keeps its role mention', async () => {
+  const { sid } = await open(['Ayam'], { roles: ['77'] });
+  await order(ANI, sid, 0, { m0: ['Paha'] });
+  assert.deepEqual(cards.get('700').allowedMentions, { roles: ['77'] });
+});
+
+test('a card without roles leaves nothing behind when it moves', async () => {
+  const { sid } = await open(['Ayam']);
+  talk(3); await nitip.tick(w.client);
+  assert.deepEqual(deleted, ['700']);
+  assert.equal(N.getSession(sid).pingCard, undefined);
+  assert.equal(N.getSession(sid).oldCards, undefined);
 });
 
 test('a closed card, or one somebody deleted, is not posted again', async () => {

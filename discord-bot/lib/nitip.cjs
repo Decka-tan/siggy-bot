@@ -543,13 +543,24 @@ function remindDue(now = Date.now()) {
 /** Open cards that may have to move down, and cards with a replaced copy still to delete. */
 function liveCards(maxAge, now = Date.now()) {
   return Object.values(readDB().sessions)
-    .filter((s) => s.messageId && ((s.status === 'open' && now - s.createdAt < maxAge) || s.oldCards?.length));
+    .filter((s) => s.messageId && ((s.status === 'open' && now - s.createdAt < maxAge) || s.oldCards?.length
+      || (s.pingCard && !s.pingCard.gone && s.pingCard.to !== s.messageId)));
 }
 
-/** The card was posted again as `messageId`; the one it replaces still has to be deleted. */
+/**
+ * The card was posted again as `messageId`; the one it replaces still has to be deleted. Except the
+ * first when it pinged roles: that one is kept as `pingCard` { id, to: card it links to, gone }.
+ */
 function replaceCard(sid, messageId) {
-  updateSession(sid, (s) => { s.oldCards = [...(s.oldCards || []), s.messageId]; s.messageId = messageId; return {}; });
+  updateSession(sid, (s) => {
+    if (s.roles?.length && !s.pingCard) s.pingCard = { id: s.messageId };
+    else s.oldCards = [...(s.oldCards || []), s.messageId];
+    s.messageId = messageId;
+    return {};
+  });
 }
+
+const setPingCard = (sid, change) => updateSession(sid, (s) => { Object.assign(s.pingCard, change); return {}; });
 
 function forgetCard(sid, messageId) {
   updateSession(sid, (s) => { s.oldCards = (s.oldCards || []).filter((m) => m !== messageId); if (!s.oldCards.length) delete s.oldCards; return {}; });
@@ -719,7 +730,7 @@ module.exports = {
   readMenus, getMenu, placeNames, menuGroups, menuToText, textToMenu, saveMenu,
   cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
   createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
-  liveCards, replaceCard, forgetCard,
+  liveCards, replaceCard, forgetCard, setPingCard,
   linesFromForm, addLines, removeLine, lineTag, editStart, editLine, hasHistory, lastOrder, regulars, choices, orderedItems, replacementFor, swapItems, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, setReminder, staleReminders, clearReminder, closeDue, sellerRecap,
   shoppingList, shoppingText, billNames, billText, parseBill, claimBilling, finishBilling, releaseBilling,
 };
