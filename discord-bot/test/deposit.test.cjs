@@ -162,6 +162,7 @@ test('/deposit: fill in, see it, add, take out, with a DM each time', async () =
   const r = await act(OWNER, 'dep|newform', { fields: { person: [`u:${ANI.id}`], name: '', amount: '100k' } });
   assert.match(flat(r.update), /Rp 100\.000 masuk[^]*Tagihan lama yang belum dibayar: 1, total Rp 5\.000/);
   assert.match(dms[0][1], /nambah Rp 100\.000/);
+  assert.match(flat(r.edit), /Rp 100\.000 masuk[^]*ani udah dikabarin lewat DM/);
   const [{ id }] = D.summary(OWNER.id, 'owner').held;
   assert.match(flat((await act(OWNER, 'dep|pick', { values: [id] })).update), /100\.000/);
   await act(OWNER, `dep|addform|${id}`, { fields: { amount: '50.000' } });
@@ -173,6 +174,21 @@ test('/deposit: fill in, see it, add, take out, with a DM each time', async () =
   dms = [];
   await bill([row(ANI, 5000)]);
   assert.doesNotMatch(dms[0][1], /Deposit/); // taken back in full: not mentioned any more
+});
+
+test('a DM that does not arrive is said on the panel, and the deposit stays saved', async () => {
+  const { fetch } = users;
+  users.fetch = async () => { throw new Error('Cannot send messages to this user'); };
+  try {
+    await bill([row(ANI, 5000)]);
+    const r = await act(OWNER, 'dep|newform', { fields: { person: [`u:${ANI.id}`], name: '', amount: '10k' } });
+    assert.match(flat(r.edit), /DM ke ani gak nyampe/);
+    const [{ id }] = D.summary(OWNER.id, 'owner').held;
+    assert.match(flat((await act(OWNER, `dep|old|${id}`)).edit), /1 tagihan lama lunas[^]*gak nyampe/);
+  } finally { users.fetch = fetch; }
+  assert.equal(bal(OWNER, 'ani'), 5000);
+  const noId = await act(OWNER, 'dep|newform', { fields: { name: 'Pak Joko', amount: '10k' } });
+  assert.match(flat(noId.edit), /DM ke Pak Joko gak nyampe/);
 });
 
 test('bad input saves nothing', async () => {

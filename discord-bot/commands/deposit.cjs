@@ -87,14 +87,23 @@ async function tell(client, account, content) {
   } catch (e) { console.log(`[Deposit] DM to ${account.name} failed: ${e.message}`); return false; }
 }
 
+/** Say on the panel whether the person got the DM, so the holder knows when to tell them. */
+async function showDelivery(interaction, account, note, delivered) {
+  const line = delivered ? `📨 ${md(account.name)} udah dikabarin lewat DM.` : `⚠️ DM ke ${md(account.name)} gak nyampe, kabarin sendiri ya.`;
+  try { await interaction.editReply(accountPanel(interaction.user, account.id, `${note}\n${line}`)); }
+  catch (e) { console.error('[Deposit] panel not updated:', e.message); }
+}
+
 /** Show the new balance first, then DM: the click must not wait for Discord to deliver it. */
 async function saved(interaction, { account, balance }, amount) {
   const holder = md(interaction.member?.displayName || interaction.user.username);
-  const payload = accountPanel(interaction.user, account.id, amount > 0 ? `✅ ${rp(amount)} masuk ke deposit ${md(account.name)}.` : `✅ ${rp(-amount)} dikurangi dari deposit ${md(account.name)}.`);
+  const note = amount > 0 ? `✅ ${rp(amount)} masuk ke deposit ${md(account.name)}.` : `✅ ${rp(-amount)} dikurangi dari deposit ${md(account.name)}.`;
+  const payload = accountPanel(interaction.user, account.id, note);
   await (interaction.isFromMessage?.() ? interaction.update(payload) : interaction.reply({ ...payload, ephemeral: true }));
-  await tell(interaction.client, account, amount > 0
+  const delivered = await tell(interaction.client, account, amount > 0
     ? `💰 **Deposit masuk**\n\nDeposit kamu di **${holder}** nambah ${rp(amount)}, saldonya sekarang **${rp(balance)}**.\nTagihan berikutnya dari ${holder} otomatis kepotong dari sini.`
     : `💰 **Deposit berkurang**\n\nDeposit kamu di **${holder}** dikurangi ${rp(-amount)}, saldonya sekarang **${rp(balance)}**.`);
+  await showDelivery(interaction, account, note, delivered);
 }
 
 async function submitAmount(interaction, person, sign) {
@@ -124,14 +133,16 @@ async function payOld(interaction, accountId) {
   await interaction.deferUpdate();
   const paid = D.payOpenRows(interaction.user.id, accountId);
   const total = paid.reduce((t, r) => t + r.amount, 0);
-  await interaction.editReply(accountPanel(interaction.user, accountId, paid.length ? `✅ ${paid.length} tagihan lama lunas, kepotong ${rp(total)}.` : 'Saldonya gak cukup buat satu tagihan pun.'));
+  const note = paid.length ? `✅ ${paid.length} tagihan lama lunas, kepotong ${rp(total)}.` : 'Saldonya gak cukup buat satu tagihan pun.';
+  await interaction.editReply(accountPanel(interaction.user, accountId, note));
   if (!paid.length) return;
   const { redrawInvoice } = require('./invoice-simple.cjs');
   for (const invoiceId of new Set(paid.map((r) => r.invoiceId))) await redrawInvoice(interaction.client, invoiceId);
   const v = D.view(interaction.user.id, accountId);
   const holder = md(interaction.member?.displayName || interaction.user.username);
   const list = paid.slice(0, 15).map((r) => `• ${md(r.title || 'Tagihan')}: ${rp(r.amount)}`).join('\n') + (paid.length > 15 ? `\n• dan ${paid.length - 15} lagi` : '');
-  await tell(interaction.client, v.account, `💰 **Tagihan lama dibayar dari deposit**\n\n${list}\n\nSisa deposit kamu di **${holder}**: **${rp(v.balance)}**.`);
+  const delivered = await tell(interaction.client, v.account, `💰 **Tagihan lama dibayar dari deposit**\n\n${list}\n\nSisa deposit kamu di **${holder}**: **${rp(v.balance)}**.`);
+  await showDelivery(interaction, v.account, note, delivered);
 }
 
 const handleDeposit = (interaction) => interaction.reply({ ...homePanel(interaction.user), ephemeral: true });
