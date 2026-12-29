@@ -57,24 +57,50 @@ function accountPanel(user, accountId, note = '') {
   return panel(embed, [row(...buttons, button(id('home'), 'Balik'))]);
 }
 
-const amountField = (title, hint) => new LabelBuilder().setLabel(title).setDescription(hint)
-  .setTextInputComponent(new TextInputBuilder().setCustomId('amount').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20).setPlaceholder('100k'));
+const amountField = (title, hint, value = null) => {
+  const input = new TextInputBuilder().setCustomId('amount').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20).setPlaceholder('100k');
+  if (value) input.setValue(Number(value).toLocaleString('id-ID'));
+  return new LabelBuilder().setLabel(title).setDescription(cut(hint, 100)).setTextInputComponent(input);
+};
 
-function newForm(user) {
-  const people = D.knownPeople(user.id);
-  const modal = new ModalBuilder().setCustomId(id('newform')).setTitle('Isi deposit');
+const samePerson = (a, b) => (a.userId || b.userId ? a.userId === b.userId : a.name === b.name);
+
+/** Who the money is from: a list, and a name for someone who is not on it. picked = already selected. */
+function personFields(user, picked = null) {
+  let people = D.knownPeople(user.id);
+  if (picked) people = [picked, ...people.filter((p) => !samePerson(p, picked))].slice(0, 25);
+  const fields = [];
   if (people.length) {
-    modal.addLabelComponents(new LabelBuilder().setLabel('Siapa yang nitip duit?').setStringSelectMenuComponent(
+    fields.push(new LabelBuilder().setLabel('Siapa yang nitip duit?').setStringSelectMenuComponent(
       new StringSelectMenuBuilder().setCustomId('person').setPlaceholder('Pilih orangnya').setRequired(false).setMinValues(0).setMaxValues(1)
-        .addOptions(people.map((p) => ({ label: cut(p.name, 100), value: p.userId ? `u:${p.userId}` : cut(`n:${p.name}`, 100) }))),
+        .addOptions(people.map((p) => ({ label: cut(p.name, 100), value: p.userId ? `u:${p.userId}` : cut(`n:${p.name}`, 100), default: !!picked && samePerson(p, picked) }))),
     ));
   }
-  return modal.addLabelComponents(
+  fields.push(
     new LabelBuilder().setLabel(people.length ? 'Gak ada di daftar? Ketik namanya' : 'Siapa yang nitip duit?').setDescription('Samain sama nama yang biasa dipakai di tagihan')
       .setTextInputComponent(new TextInputBuilder().setCustomId('name').setStyle(TextInputStyle.Short).setRequired(!people.length).setMaxLength(64)),
-    amountField('Berapa?', 'Boleh 100k atau 100.000'),
   );
+  return fields;
 }
+
+const newForm = (user) => new ModalBuilder().setCustomId(id('newform')).setTitle('Isi deposit')
+  .addLabelComponents(...personFields(user), amountField('Berapa?', 'Boleh 100k atau 100.000'));
+
+/** The person from personFields, or { error }. typedWins: the list had someone selected beforehand. */
+function readPerson(interaction, { typedWins = false } = {}) {
+  const f = interaction.fields;
+  const typed = (f.getTextInputValue('name') || '').trim();
+  const picked = f.fields.has('person') && !(typedWins && typed) ? (f.getStringSelectValues('person') || [])[0] : null;
+  if (picked && typed) return { error: 'Pilih dari daftar atau ketik namanya, jangan dua-duanya. Belum ada yang disimpen.' };
+  if (!picked && !typed) return { error: 'Orangnya belum diisi. Belum ada yang disimpen.' };
+  if (picked?.startsWith('u:')) return D.knownPeople(interaction.user.id, Infinity).find((p) => p.userId === picked.slice(2)) || { error: 'Orangnya udah gak ada di daftar. Coba buka /deposit lagi.' };
+  return { userId: null, name: picked ? picked.slice(2) : typed };
+}
+
+const depositInText = (interaction, amount, balance) => {
+  const holder = md(interaction.member?.displayName || interaction.user.username);
+  return `💰 **Deposit masuk**\n\nDeposit kamu di **${holder}** nambah ${rp(amount)}, saldonya sekarang **${rp(balance)}**.\nTagihan berikutnya dari ${holder} otomatis kepotong dari sini.`;
+};
 
 /** Tell the person whose money it is. Never throws: a closed DM must not undo a saved deposit. */
 async function tell(client, account, content) {
@@ -101,7 +127,7 @@ async function saved(interaction, { account, balance }, amount) {
   const payload = accountPanel(interaction.user, account.id, note);
   await (interaction.isFromMessage?.() ? interaction.update(payload) : interaction.reply({ ...payload, ephemeral: true }));
   const delivered = await tell(interaction.client, account, amount > 0
-    ? `💰 **Deposit masuk**\n\nDeposit kamu di **${holder}** nambah ${rp(amount)}, saldonya sekarang **${rp(balance)}**.\nTagihan berikutnya dari ${holder} otomatis kepotong dari sini.`
+    ? depositInText(interaction, amount, balance)
     : `💰 **Deposit berkurang**\n\nDeposit kamu di **${holder}** dikurangi ${rp(-amount)}, saldonya sekarang **${rp(balance)}**.`);
   await showDelivery(interaction, account, note, delivered);
 }
@@ -117,15 +143,8 @@ async function submitAmount(interaction, person, sign) {
 }
 
 function submitNew(interaction) {
-  const f = interaction.fields;
-  const picked = f.fields.has('person') ? (f.getStringSelectValues('person') || [])[0] : null;
-  const typed = (f.getTextInputValue('name') || '').trim();
-  if (picked && typed) return refuse(interaction, 'Pilih dari daftar atau ketik namanya, jangan dua-duanya. Belum ada yang disimpen.');
-  if (!picked && !typed) return refuse(interaction, 'Orangnya belum diisi. Belum ada yang disimpen.');
-  let person = { userId: null, name: typed };
-  if (picked?.startsWith('u:')) person = D.knownPeople(interaction.user.id, Infinity).find((p) => p.userId === picked.slice(2));
-  else if (picked) person = { userId: null, name: picked.slice(2) };
-  if (!person) return refuse(interaction, 'Orangnya udah gak ada di daftar. Coba buka /deposit lagi.');
+  const person = readPerson(interaction);
+  if (person.error) return refuse(interaction, person.error);
   return submitAmount(interaction, person, 1);
 }
 
@@ -171,4 +190,8 @@ const depositLines = (results) => (results || []).map((r) => (r.paid
   ? `\n💰 ${md(r.username)} kepotong ${rp(r.amount)} dari deposit, sisa ${rp(r.balance)}.`
   : `\n💰 Deposit ${md(r.username)} tinggal ${rp(r.balance)}, gak cukup buat ${rp(r.amount)}. Belum kepotong.`)).join('');
 
-module.exports = { PREFIX, depositCommands, handleDeposit, handleDepositInteraction, depositLines };
+module.exports = {
+  PREFIX, depositCommands, handleDeposit, handleDepositInteraction, depositLines,
+  // for commands/deposit-offers.cjs
+  accountPanel, amountField, personFields, readPerson, depositInText, tell, rp, md, cut, day,
+};

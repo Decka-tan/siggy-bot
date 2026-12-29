@@ -818,6 +818,7 @@ function ingestLiveStatement(payload, { nowMs = Date.now() } = {}) {
       const hit = hits.get(r);
       if (hit) { r.seenAt = hit.r.seenAt;
         if (hit.r.announced) r.announced = true;
+        if (hit.r.notif) r.notif = hit.r.notif;
         if (cat.isManual(hit.r)) { r.category = hit.r.category; r.categorySource = 'manual'; }
       }
       else { r.seenAt = nowMs; added.push(r); }
@@ -941,7 +942,7 @@ function addNotif(ledger, n) {
     .map((r) => ({ r, s: sameSender(n, r) }))
     .filter(({ r, s }) => s >= 0 && n.at - r.seenAt <= (s > 0 || n.amount >= 1e6 ? NOTIF_LATE_SURE_MS : NOTIF_LATE_MS))
     .sort((a, b) => b.s - a.s || b.r.seenAt - a.r.seenAt)[0]?.r;
-  if (row) { row.announced = true; n.bankAt = row.seenAt; }
+  if (row) { row.announced = true; row.notif = n.id; n.bankAt = row.seenAt; }
   ledger.notifs = [...(ledger.notifs || []), n];
 }
 
@@ -953,7 +954,7 @@ function settleNotifs(ledger, added, { start, end, nowMs }) {
     for (const r of added) {
       const gap = (x) => Math.abs(dayStart(x.day) - dayStart(r.day));
       const n = notifs.filter((x) => !x.bankAt && x.at <= nowMs && announces(x, r) && sameSender(x, r) === sure).sort((a, b) => gap(a) - gap(b) || b.at - a.at)[0];
-      if (n) { n.bankAt = nowMs; r.announced = true; }
+      if (n) { n.bankAt = nowMs; r.announced = true; r.notif = n.id; }
     }
   }
   for (const n of notifs) if (!n.bankAt && !n.gone && n.day >= start && n.day <= end && nowMs - n.at >= NOTIF_LAG_MS) n.gone = nowMs;
@@ -1328,6 +1329,14 @@ function depositsIn(since, until) {
   catch (e) { console.error('[BCA] deposits read failed:', e.message); return 0; }
 }
 
+/** For bank rows: true when the owner already turned that money into a deposit, so it can't settle a bill too. */
+function depositedRows() {
+  try {
+    const used = new Set(require('../utils/deposit-db.cjs').entriesOf(env().ownerId).flatMap((e) => e.from || []));
+    return (r) => !!r.notif && used.has(r.notif);
+  } catch (e) { console.error('[BCA] deposits read failed:', e.message); return () => false; }
+}
+
 function billSums(bills) {
   let paid = 0; let unpaid = 0; let paidN = 0; let unpaidN = 0;
   for (const b of bills) for (const p of b.people) { if (p.paid) { paid += p.amount; paidN++; } else { unpaid += p.amount; unpaidN++; } }
@@ -1599,7 +1608,7 @@ async function sendMonthlyRecap(client) {
 module.exports = {
   enabled, sync, pollAndNotify, handleOwnerDM, sendDailyRecap, sendMonthlyRecap,
   recapText, loadLedger, importStatements, monthKey, setCategory, webData, isOwner, estimateBalance, incomeCommand,
-  ingestLiveStatement, recordLiveSyncStatus, syncProblem, liveView, notifRows, addNotif, liveDigest, setBudget, budgetWarnings, monthCategorySpend, spendRows, salaryPayer, friendsShares, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
+  ingestLiveStatement, recordLiveSyncStatus, syncProblem, liveView, notifRows, addNotif, depositedRows, liveDigest, setBudget, budgetWarnings, monthCategorySpend, spendRows, salaryPayer, friendsShares, suggestBillMatches, siggyBills, isValidSyncStatus, syncCommandText,
   parseLiveStatement, liveDay, partyFrom, partyFromTrailer,
   backfillCategories, scheduleAiCategories, rememberPayer, canonicalName,
   // exported for tests

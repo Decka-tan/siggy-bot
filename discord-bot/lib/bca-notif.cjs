@@ -15,6 +15,7 @@
  */
 
 const crypto = require('crypto');
+const { ButtonBuilder, ButtonStyle } = require('discord.js');
 const { readJson } = require('./bca-sync.cjs');
 const { card, table, md } = require('./money-card.cjs');
 
@@ -167,16 +168,94 @@ function createHandler({ finance, notifyOwner, now = Date.now }) {
   };
 }
 
-/** The DM for one credit. */
-function incomingCard(finance, row, nowMs) {
+const DAY_MS = 86400e3;
+const SALARY_MIN = 3e6; // same line as salaryPayer in bca-finance.cjs
+const words = (s) => String(s || '').toUpperCase().match(/\p{L}{3,}/gu) || [];
+
+/** The one known person this sender's name points to: { userId, name, sure }, or null. */
+function guessPerson(finance, credit, people) {
+  if (!credit.named || !people.length) return null;
+  const probe = [{ id: 'x', at: 0, title: '', people: people.map((p, idx) => ({ name: p.name, amount: credit.amount, paid: false, idx })) }];
+  const matches = finance.suggestBillMatches([credit], probe, { nowMs: credit.at })[0]?.matches || [];
+  const found = new Set(matches.flatMap((m) => m.bills.map((b) => b.idx)));
+  return found.size === 1 ? { ...people[[...found][0]], sure: matches[0].sure } : null;
+}
+
+/**
+ * What this money looks like: { kind, ... }, offer = it may be turned into a deposit.
+ * The phone's notification drops letters from names, so a name that only half fits, or somebody
+ * else's bill of the same amount, is mentioned rather than ignored.
+ */
+function readCredit(finance, row) {
+  const D = require('../utils/deposit-db.cjs');
+  const owner = process.env.BCA_OWNER_ID;
+  const account = row.id && D.accountFrom(row.id);
+  if (account) return { kind: 'deposit', account, balance: D.view(owner, account.id)?.balance ?? 0 };
+
+  const ledger = finance.loadLedger();
+  const same = (x) => Number(x.amount) === row.amount && Math.abs(x.at - row.at) <= DAY_MS;
+  // Paid by proof, or put into a deposit by hand. Each uses up one notification of that amount.
+  const used = [
+    ...Object.values(ledger.proofs || {}).filter((p) => same(p) && p.items?.length && p.status !== 'undone').map((p) => ({ names: p.names })),
+    ...D.entriesOf(owner).filter((e) => same(e) && !(e.from || []).some((k) => k.startsWith('ntf:'))).map((e) => ({ names: [e.name], deposit: true })),
+  ];
+  const others = (ledger.notifs || []).filter((n) => n.id !== row.id && same(n) && !D.isUsed(n.id)).length;
+  const left = used.length > others ? used : [];
+  const fits = (u) => u.names.some((name) => guessPerson(finance, row, [{ userId: null, name }]));
+  const settled = left.find(fits);
+  if (settled) return { kind: 'settled', name: settled.names[0], deposit: !!settled.deposit };
+
+  const matches = finance.suggestBillMatches([row], undefined, { nowMs: row.at })[0]?.matches || [];
+  const bill = matches.find((m) => m.sure) || matches[0];
+  if (bill) return { kind: 'bill', name: bill.name, sure: bill.sure };
+  if (left.length) return { kind: 'settled', name: left[left.length - 1].names[0], deposit: !!left[left.length - 1].deposit };
+
+  const income = [finance.salaryPayer(ledger)?.payer, ...(ledger.incomes || []).map((x) => x.payer)];
+  const fromIncome = income.some((p) => { const w = words(p); return w.length && words(row.party).some((x) => w.includes(x)); });
+  if (!row.named) return { kind: 'income' }; // interest and cashback come without a sender
+  if (row.amount >= SALARY_MIN || (ledger.incomes || []).some((x) => x.amount === row.amount) || fromIncome) return { kind: 'income' };
+
+  const guess = guessPerson(finance, row, D.knownPeople(owner, Infinity));
+  const twins = guess ? [] : [...new Set(finance.siggyBills().flatMap((b) => b.people).filter((p) => !p.paid && p.amount === row.amount).map((p) => p.name))];
+  return { kind: 'none', offer: !!row.id, guess, twins, owes: guess ? D.openTotal(owner, guess) : 0 };
+}
+
+/** The phone's notification of this person's transfer that nothing used yet, or null. */
+function creditFor(finance, person, amount, nowMs = Date.now()) {
+  const D = require('../utils/deposit-db.cjs');
+  const free = (finance.loadLedger().notifs || []).filter((n) => n.amount === amount && nowMs - n.at <= 3 * DAY_MS && !D.isUsed(n.id))
+    .map((n) => ({ n, c: readCredit(finance, n) })).filter(({ c }) => c.offer);
+  const named = free.find(({ n }) => guessPerson(finance, n, [person]));
+  const nameless = free.filter(({ c }) => !c.guess); // the sender could not be read as anyone
+  return (named || (nameless.length === 1 ? nameless[0] : null))?.n || null;
+}
+
+function creditLine(c) {
+  const who = (s) => `**${md(plain(s, 40))}**`;
+  if (c.kind === 'deposit') return `✅ Masuk deposit ${who(c.account.name)}, saldonya **${rp(c.balance)}**.`;
+  if (c.kind === 'settled') return c.deposit ? `Kayaknya udah dicatet ke deposit ${who(c.name)}.` : `Kayaknya bayaran ${who(c.name)} yang udah lunas dari bukti.`;
+  if (c.kind === 'bill') return `${c.sure ? 'Kayaknya' : 'Mungkin'} bayaran tagihan ${who(c.name)}. Bales \`sync\` biar gw cocokin ke mutasi.`;
+  if (!c.offer) return null;
+  if (c.twins.length) return `Nominalnya sama kayak tagihan ${c.twins.slice(0, 3).map(who).join(', ')}${c.twins.length > 3 ? ` dan ${c.twins.length - 3} lagi` : ''}. Kalau bukan itu, bisa dijadiin deposit.`;
+  if (!c.guess) return 'Gak cocok ke tagihan mana pun. Mau dijadiin deposit?';
+  const from = `${c.guess.sure ? 'Dari' : 'Kayaknya dari'} ${who(c.guess.name)}`;
+  return `${from}, ${c.owes ? `tagihannya masih ${rp(c.owes)} tapi nominalnya beda` : 'gak ada tagihan yang belum dibayar'}. Mau dijadiin deposit?`;
+}
+
+/** The DM for one credit. note = a line under the result, after a click. */
+function incomingCard(finance, row, nowMs, note = null) {
   // Only a hint. The statement has to show the money before a bill is settled.
-  const sure = finance.suggestBillMatches([row], undefined, { nowMs })[0]?.matches.find((m) => m.sure);
+  let c = { kind: 'unknown' };
+  try { c = readCredit(finance, row); } catch (e) { console.error('[BCA notif] could not compare with the bills:', e.message); }
+  const press = (action, label, style) => new ButtonBuilder().setCustomId(`din|${action}`).setLabel(label).setStyle(style);
+  const action = c.offer ? press(`card|${row.id}`, 'Jadiin deposit', ButtonStyle.Primary)
+    : c.kind === 'deposit' ? press(`open|${c.account.id}`, 'Lihat deposit', ButtonStyle.Secondary) : null;
   const est = finance.estimateBalance(nowMs);
   return card('in', [
     `### +${rp(row.amount)}\n${row.named ? `Dari **${md(row.party)}**` : `-# Isi notifnya: ${row.desc}`}`,
     table([['Jam', wib(row.at)], ['Saldo kira-kira', est?.source === 'live' && rp(est.estimate)]]),
-    sure && `Kayaknya bayaran tagihan **${md(plain(sure.name, 40))}**. Bales \`sync\` biar gw cocokin ke mutasi.`,
-  ]);
+    [creditLine(c), note].filter(Boolean).join('\n'),
+  ], action);
 }
 
 // ============ DM COMMAND ============
@@ -215,4 +294,4 @@ function setupMessages(renew, { finance = require('./bca-finance.cjs'), now = Da
   ];
 }
 
-module.exports = { createHandler, incomingCard, parseNotif, setupMessages, plain, PATHNAME, _forgetDoor: () => { doorHash = undefined; } };
+module.exports = { createHandler, incomingCard, readCredit, creditFor, parseNotif, setupMessages, plain, PATHNAME, _forgetDoor: () => { doorHash = undefined; } };

@@ -56,7 +56,8 @@ const creditOf = (r) => ({ amount: r.amount, day: r.day, party: r.party || null,
 
 /** Incoming rows that no bill was settled with yet. Ids change when a pending row posts, so match on text. */
 function freeCredits(finance, ledger) {
-  const rows = finance.liveView(ledger).filter((r) => r.dir === 'in');
+  const deposited = finance.depositedRows();
+  const rows = finance.liveView(ledger).filter((r) => r.dir === 'in' && !deposited(r));
   const spent = [
     ...Object.values(ledger.suggestions || {})
       .filter((s) => s.status === 'paid' && !String(s.resultText || '').startsWith('⚠️ Gak ada')).map((s) => s.credit),
@@ -117,6 +118,10 @@ async function tryAutoSettle({ client, payer, creatorId, image, options, claimTo
   return 'settled';
 }
 
+/** This screenshot, or another one of the same transfer, was used before. */
+const isReused = (finance, proof) => Object.values(finance.loadLedger().proofs || {})
+  .some((p) => p.hashes?.includes(proof.hash) || p.refs?.some((r) => proof.refs.includes(r)));
+
 async function decide({ payer, creatorId, image, options, claimTotal }, deps) {
   const { finance } = deps;
   if (!finance.isOwner(creatorId) || String(payer.id) === String(creatorId)) return 'manual';
@@ -126,8 +131,7 @@ async function decide({ payer, creatorId, image, options, claimTotal }, deps) {
 
   // From here to the last markPaid there is no await, so nothing can settle in between.
   const nowMs = deps.now();
-  const dup = (p) => p.hashes?.includes(proof.hash) || p.refs?.some((r) => proof.refs.includes(r));
-  if (Object.values(finance.loadLedger().proofs || {}).some(dup)) return 'reused';
+  if (isReused(finance, proof)) return 'reused';
 
   const no = (why) => { console.log(`[Proof settle] left for confirm: ${why}`); return 'manual'; };
   if (!proof.receipt) return no('not a receipt');
@@ -334,4 +338,4 @@ async function handleButton(interaction, deps = defaultDeps()) {
   } catch (e) { console.log('[Proof settle] could not tell the payer:', e.message); }
 }
 
-module.exports = { tryAutoSettle, recordManual, reconcile, handleButton, freeCredits, PREFIX, GRACE_MS };
+module.exports = { tryAutoSettle, isReused, recordManual, reconcile, handleButton, freeCredits, PREFIX, GRACE_MS };

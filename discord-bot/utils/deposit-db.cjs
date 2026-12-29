@@ -43,17 +43,24 @@ function matcher(db) {
   };
 }
 
+/** The account that a transfer went to, or undefined. */
+const usedBy = (db, key) => Object.values(db.deposits || {}).find((a) => a.entries.some((e) => (e.from || []).includes(key)));
 const personOf = (p) => ({ userId: p.userId, name: p.username });
 const accountsOf = (db, ownerId) => Object.values(db.deposits || {}).filter((a) => a.ownerId === String(ownerId));
 
-/** Money in (+) or out (-). Opens the account on the first deposit. Returns { account, balance } or { error, balance }. */
-function addEntry(ownerId, person, amount, at = Date.now()) {
+/**
+ * Money in (+) or out (-). Opens the account on the first deposit. Returns { account, balance } or { error, balance }.
+ * from = keys of the transfer behind it (ntf:<bank notification>, img:<proof>, msg:<Discord message>):
+ * one that was used before is refused, so one transfer can never become two deposits.
+ */
+function addEntry(ownerId, person, amount, at = Date.now(), from = []) {
   const value = Math.round(num(amount));
   if (!value) return { error: 'amount' };
   if (!isId(person.userId) && !lower(person.name)) return { error: 'person' };
   if ((isId(person.userId) ? String(person.userId) : invoiceDb.resolveUserIdFromName(person.name)) === String(ownerId)) return { error: 'self' };
   let out;
   const saved = invoiceDb.updateDB((db) => {
+    if (from.some((k) => usedBy(db, k))) { out = { error: 'used' }; return false; }
     db.deposits ||= {};
     const same = matcher(db);
     let account = accountsOf(db, ownerId).find((a) => same(a, person));
@@ -64,7 +71,7 @@ function addEntry(ownerId, person, amount, at = Date.now()) {
     }
     const before = balanceOf(db, account);
     if (value < 0 && before + value < 0) { out = { error: 'balance', balance: before }; return false; }
-    account.entries.push({ amount: value, at });
+    account.entries.push({ amount: value, at, ...(from.length ? { from } : {}) });
     out = { account, balance: before + value };
   });
   return saved === false && !out?.error ? { error: 'save' } : out;
@@ -186,4 +193,38 @@ function knownPeople(ownerId, max = 25) {
 const movedBetween = (db, ownerId, since, until) => accountsOf(db, ownerId)
   .flatMap((a) => a.entries).filter((e) => e.at >= since && e.at <= until).reduce((t, e) => t + num(e.amount), 0);
 
-module.exports = { addEntry, applyDeposits, payOpenRows, view, summary, knownPeople, movedBetween, isId };
+const accountFrom = (key) => usedBy(invoiceDb.readDB(), key) || null;
+const isUsed = (key) => !!accountFrom(key);
+
+/** Everyone who ever billed this person or holds their money, latest first: [{ id, name }]. */
+function holdersFor(userId, name) {
+  const db = invoiceDb.readDB();
+  const same = matcher(db);
+  const me = { userId, name };
+  const out = new Map();
+  for (const i of Object.values(db.invoices).sort((a, b) => b.createdAt - a.createdAt)) {
+    const c = i.creator;
+    if (!isId(c?.id) || c.id === String(userId) || out.has(c.id)) continue;
+    if ((i.participants || []).some((p) => same(me, personOf(p)))) out.set(c.id, { id: c.id, name: c.username || 'tanpa nama' });
+  }
+  return [...out.values()];
+}
+
+/** What this owner's bills call that Discord user. */
+const nameFor = (ownerId, userId, fallback) => knownPeople(ownerId, Infinity).find((p) => p.userId === String(userId))?.name || fallback;
+
+/** Title of a recent bill of exactly this amount that they already paid, or null. */
+function recentlyPaid(ownerId, person, amount, since) {
+  const db = invoiceDb.readDB();
+  const same = matcher(db);
+  return Object.values(db.invoices).filter((i) => i.creator?.id === String(ownerId) && i.createdAt >= since)
+    .find((i) => (i.participants || []).some((p) => p.paid && !p.deposit && num(p.amount) === num(amount) && same(person, personOf(p))))?.title || null;
+}
+
+/** What this person still owes the owner. */
+const openTotal = (ownerId, person) => openRows(invoiceDb.readDB(), { ...person, ownerId: String(ownerId) }).reduce((t, r) => t + num(r.p.amount), 0);
+
+/** Money put in for this owner: [{ amount, at, from, name, userId }]. */
+const entriesOf = (ownerId) => { const db = invoiceDb.readDB(); return accountsOf(db, ownerId).flatMap((a) => a.entries.map((e) => ({ ...e, name: a.name, userId: a.userId }))); };
+
+module.exports = { addEntry, entriesOf, accountFrom, isUsed, holdersFor, nameFor, recentlyPaid, openTotal, applyDeposits, payOpenRows, view, summary, knownPeople, movedBetween, isId };

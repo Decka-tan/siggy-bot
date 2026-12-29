@@ -22,7 +22,7 @@ function issue() { return notif.setupMessages(true)[2].replace('Bearer ', ''); }
 
 async function open(clock = { t: wibAt('2026-12-24', 10) }) {
   const dms = [];
-  const finance = { ...fin, suggestBillMatches: (c, _b, o) => fin.suggestBillMatches(c, BILLS, o) };
+  const finance = { ...fin, suggestBillMatches: (c, b, o) => fin.suggestBillMatches(c, b || BILLS, o) };
   const handle = notif.createHandler({ finance, notifyOwner: async (m) => { dms.push(typeof m === 'string' ? m : cardText(m)); }, now: () => clock.t });
   const server = http.createServer((q, s) => { if (!handle(q, s, new URL(q.url, 'http://x'))) { s.writeHead(404); s.end(); } });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

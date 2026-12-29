@@ -218,7 +218,8 @@ function createHandler(deps) {
         if (!since) return reply(400, { error: 'since must be YYYY-MM-DD' });
         const ledger = finance.loadLedger();
         const done = new Set(Object.values(ledger.suggestions || {}).map((x) => x.credit && x.credit.id).filter(Boolean));
-        const credits = finance.liveView(ledger).filter((r) => r.dir === 'in' && r.day >= since && !done.has(r.id));
+        const deposited = finance.depositedRows();
+        const credits = finance.liveView(ledger).filter((r) => r.dir === 'in' && r.day >= since && !done.has(r.id) && !deposited(r));
         const days = Math.ceil((now() - Date.parse(`${since}T00:00:00+07:00`)) / 86400e3) + 1;
         const found = finance.suggestBillMatches(credits, undefined, { nowMs: now(), maxAgeDays: Math.max(1, days) });
         const suggest = deps.suggest || require('./bca-suggest.cjs');
@@ -274,7 +275,8 @@ function createHandler(deps) {
         for (const msg of checked.messages) {
           await deps.notifyOwner(msg).catch((e) => console.error('[BCA sync] proof check DM failed:', e.message));
         }
-        const suggestions = finance.suggestBillMatches(result.added.filter((r) => r.dir === 'in' && !checked.usedIds.has(r.id)), undefined, { nowMs: now() });
+        const deposited = finance.depositedRows();
+        const suggestions = finance.suggestBillMatches(result.added.filter((r) => r.dir === 'in' && !checked.usedIds.has(r.id) && !deposited(r)), undefined, { nowMs: now() });
         // One embed per match, with Lunasi/Abaikan buttons (lib/bca-suggest.cjs).
         const suggest = deps.suggest || require('./bca-suggest.cjs');
         for (const s of suggestions) {

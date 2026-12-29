@@ -854,6 +854,8 @@ async function handleUnclaimedProofDM(message, client) {
   }
 
   if (bills.length === 0) {
+    const pictures = [...message.attachments.values()].some((a) => a.contentType?.startsWith('image/')); // a lone sticker is just chat
+    if (pictures && await require('./deposit-offers.cjs').offerFromProof(message, files.slice(0, MAX_PROOF_FILES), singleImage(message))) return;
     await message.reply('✅ Kamu gak punya tagihan yang belum lunas, jadi bukti ini gak Siggy terusin ke siapa-siapa.');
     return;
   }

@@ -25,7 +25,7 @@ const md = (s, max = 200) => cut(String(s ?? '').replace(/\s+/g, ' ').trim(), ma
 /** facts = [[label, ready markdown]]; empty ones are left out. */
 const table = (facts) => facts.filter(([, v]) => v).map(([k, v]) => `**${k}** ${v}`).join('\n');
 
-/** kind 'in' | 'out' | 'new'; blocks = texts split by a divider, empty ones are left out; menu = a select above the link. */
+/** kind 'in' | 'out' | 'new'; blocks = texts split by a divider, empty ones are left out; menu = a select above the link, or a button next to it. */
 function card(kind, blocks, menu = null) {
   const box = new ContainerBuilder().setAccentColor(COLOR[kind])
     .addMediaGalleryComponents(new MediaGalleryBuilder().addItems((i) => i.setURL(bannerUrl(kind))));
@@ -37,8 +37,9 @@ function card(kind, blocks, menu = null) {
     if (i) box.addSeparatorComponents(new SeparatorBuilder());
     box.addTextDisplayComponents(new TextDisplayBuilder().setContent(t));
   });
-  if (menu) box.addActionRowComponents(new ActionRowBuilder().addComponents(menu));
-  box.addActionRowComponents(new ActionRowBuilder().addComponents(new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(WEB_URL).setLabel('Buka keuangan')));
+  const isButton = menu instanceof ButtonBuilder;
+  if (menu && !isButton) box.addActionRowComponents(new ActionRowBuilder().addComponents(menu));
+  box.addActionRowComponents(new ActionRowBuilder().addComponents(...(isButton ? [menu] : []), new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(WEB_URL).setLabel('Buka keuangan')));
   return { components: [box], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } };
 }
 

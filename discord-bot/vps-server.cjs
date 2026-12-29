@@ -59,6 +59,7 @@ const {
 } = require('./commands/payment.cjs');
 const nitip = require('./commands/nitip.cjs');
 const deposit = require('./commands/deposit.cjs');
+const depositOffers = require('./commands/deposit-offers.cjs');
 const moneyCard = require('./lib/money-card.cjs');
 
 const {
@@ -598,6 +599,8 @@ client.on('interactionCreate', async (interaction) => {
     if (interaction.customId?.startsWith(nitip.PREFIX)) return await nitip.handleNitipInteraction(interaction);
     // Deposits: every button, select and form of commands/deposit.cjs.
     if (interaction.customId?.startsWith(deposit.PREFIX)) return await deposit.handleDepositInteraction(interaction);
+    // Money without a bill, offered as a deposit: commands/deposit-offers.cjs.
+    if (interaction.customId?.startsWith(depositOffers.PREFIX)) return await depositOffers.handleOffer(interaction);
     // Category menu and form on the owner's money cards.
     if (interaction.customId?.startsWith(moneyCard.CATEGORY)) return await moneyCard.handleCategory(interaction);
 
