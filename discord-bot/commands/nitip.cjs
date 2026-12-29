@@ -158,13 +158,60 @@ function cardComponents(s) {
   return [box];
 }
 
+// Unknown Channel, Unknown Message: somebody already removed it.
+const GONE = [10003, 10008];
+
 function cardPayload(s) {
   const ping = s.roles?.length ? [text(`${s.roles.map((r) => `<@&${r}>`).join(' ')}`)] : [];
   return { components: [...ping, ...cardComponents(s)], flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] } };
 }
 
+const BURIED = 3;                 // this many chat messages under an open card and it moves down
+const FOLLOW_MS = 6 * 3600e3;     // a card nobody closes stops following the chat after this
+
 /**
- * Redraw the card. Several people order in the same second, so redraws of one card run one after
+ * Has the chat pushed this open card up? Siggy's own messages don't count, or two open cards would
+ * keep jumping over each other. A card somebody deleted by hand is not buried: it stays gone.
+ */
+async function isBuried(client, channel, s) {
+  if (s.status !== 'open') return false;
+  const from = await channel.messages.fetch({ after: String(BigInt(s.messageId) - 1n), limit: 20 });
+  return from.has(s.messageId) && from.filter((m) => m.author.id !== client.user.id).size >= BURIED;
+}
+
+/** Post the card again at the bottom, pinging nobody. The old one goes only once the new one is up. */
+async function moveCard(channel, s) {
+  const payload = cardPayload(s);
+  const sent = await channel.send({ ...payload, flags: payload.flags | MessageFlags.SuppressNotifications });
+  N.replaceCard(s.id, sent.id);
+  await dropOldCards(channel, N.getSession(s.id));
+}
+
+/** Delete the cards this one replaced. One that fails stays on record for the next minute. */
+async function dropOldCards(channel, s) {
+  for (const messageId of s.oldCards || []) {
+    try { await channel.messages.delete(messageId); }
+    catch (e) {
+      if (!GONE.includes(e.code)) { console.error(`[Nitip] deleting old card ${messageId} failed:`, e.message); continue; }
+    }
+    N.forgetCard(s.id, messageId);
+  }
+}
+
+/** Every minute: bring buried cards back down. */
+async function followChat(client) {
+  for (const s of N.liveCards(FOLLOW_MS)) {
+    try {
+      const channel = await client.channels.fetch(s.channelId);
+      if (s.oldCards?.length) await dropOldCards(channel, s);
+      if (Date.now() - s.createdAt < FOLLOW_MS && await isBuried(client, channel, s)) await refreshCard(client, s.id);
+    } catch (e) { console.error(`[Nitip] following the chat with ${s.id} failed:`, e.message); }
+  }
+}
+
+/**
+ * Redraw the card, at the bottom of the chat when it got buried.
+ * Several people order in the same second, so redraws of one card run one after
  * the other and always draw the newest state; clicks that arrive meanwhile share the next redraw.
  */
 const redraws = new Map();
@@ -180,7 +227,10 @@ function refreshCard(client, sid) {
         const s = N.getSession(sid);
         if (s?.messageId) {
           const channel = await client.channels.fetch(s.channelId);
-          await channel.messages.edit(s.messageId, cardPayload(s));
+          // Not being able to move it must not cost the update itself.
+          const buried = await isBuried(client, channel, s).catch((e) => { console.error(`[Nitip] reading chat for ${sid} failed:`, e.message); return false; });
+          const moved = buried && await moveCard(channel, s).then(() => true, (e) => { console.error(`[Nitip] moving ${sid} failed:`, e.message); return false; });
+          if (!moved) await channel.messages.edit(N.getSession(sid).messageId, cardPayload(s));
         }
       } catch (e) { console.error(`[Nitip] redraw ${sid} failed:`, e.message); }
     } while (job.again);
@@ -554,7 +604,7 @@ async function submitSetup(interaction, s) {
   await channel.send({
     content: `${ids.map((u) => `<@${u}>`).join(' ')} ${r.dropped.map(md).join(', ')} gak jadi. Pesen lagi di kartunya ya, sekarang: ${N.activePlaces(r.session).map((p) => md(p.name)).join(', ')}.`,
     allowedMentions: { users: ids },
-    reply: s.messageId ? { messageReference: s.messageId, failIfNotExists: false } : undefined,
+    reply: s.messageId ? { messageReference: N.getSession(s.id).messageId, failIfNotExists: false } : undefined,
   });
 }
 
@@ -759,9 +809,6 @@ async function handleNitipInteraction(interaction) {
   }
 }
 
-// Unknown Channel, Unknown Message: somebody already removed it.
-const GONE = [10003, 10008];
-
 /** Delete reminders whose countdown is over. One that fails stays on record for the next minute. */
 async function dropReminders(client) {
   for (const { channelId, messageId } of N.staleReminders()) {
@@ -776,13 +823,14 @@ async function dropReminders(client) {
 }
 
 /**
- * Every minute: ping the roles again 5 minutes before closing, close what is past its deadline,
- * and delete the reminders that are over.
+ * Every minute: bring buried cards down, ping the roles again 5 minutes before closing, close what
+ * is past its deadline, and delete the reminders that are over.
  */
 async function tick(client) {
   // First, so a card moved to another time loses its old reminder before it gets a new one.
   const closed = N.closeDue();
   await dropReminders(client);
+  await followChat(client); // before the reminder, which points at the card
   // Cards closing at the same time in one channel share one ping.
   const batches = new Map();
   for (const s of N.remindDue()) {

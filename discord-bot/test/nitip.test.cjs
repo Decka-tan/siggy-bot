@@ -32,18 +32,21 @@ const all = (v, out = []) => { if (Array.isArray(v)) v.forEach((x) => all(x, out
 const textOf = (p) => all([json(p.components || []), (p.embeds || []).map((e) => e.toJSON())]).map((x) => [x.content, x.title, x.description].filter((t) => typeof t === 'string').join('\n')).join('\n') + (p.content || '');
 const buttonsOf = (p) => all(json(p.components || [])).filter((x) => x.type === 2);
 
-let sent; let cards; let failSend; let deleted; let failDelete;
+let sent; let cards; let failSend; let deleted; let failDelete; let chat; let nextId;
 function world() {
   sent = []; cards = new Map(); failSend = false; deleted = []; failDelete = null;
-  let n = 0;
+  chat = []; // [{ id, by }] as the channel shows it; the first card is message 700
+  let n = 9000; // ids only go up, like Discord's
+  nextId = () => String(++n);
   const channel = (cid) => ({
     id: cid,
-    send: async (p) => { if (failSend) throw new Error('Missing Access'); const m = { id: `9${++n}`, channelId: cid, payload: p }; sent.push(m); return m; },
-    messages: { edit: async (mid, p) => { json(p.components || []); cards.set(mid, p); }, delete: async (mid) => { if (failDelete) throw failDelete; deleted.push(mid); } },
+    send: async (p) => { if (failSend) throw new Error('Missing Access'); const m = { id: nextId(), channelId: cid, payload: p }; json(p.components || []); sent.push(m); chat.push({ id: m.id, by: 'siggy' }); return m; },
+    messages: { fetch: async ({ after, limit }) => new Collection([{ id: '700', by: 'siggy' }, ...chat].filter((m) => !deleted.includes(m.id) && BigInt(m.id) > BigInt(after)).slice(0, limit).map((m) => [m.id, { id: m.id, author: { id: m.by } }])),
+      edit: async (mid, p) => { json(p.components || []); cards.set(mid, p); }, delete: async (mid) => { if (failDelete) throw failDelete; deleted.push(mid); } },
   });
   const channels = { fetch: async (cid) => channel(cid) };
   const users = { fetch: async (uid) => ({ id: uid, bot: false, send: async (p) => { const m = { id: `8${++n}`, channelId: `dm${uid}`, payload: p }; sent.push(m); return m; } }) };
-  const client = { channels, users };
+  const client = { channels, users, user: { id: 'siggy' } };
   const guild = { id: '1', client, channels, members: { cache: new Collection(), fetch: async () => new Collection() } };
   return { client, guild };
 }
@@ -601,4 +604,75 @@ test('typing a name that is linked to an account bills that account', async () =
   assert.match(textOf(cards.get('700')), /\*\*Budi\*\* \*\*15k\*\*/);
   assert.equal(N.billNames(N.getSession(sid))[0].userId, BUDI.id);
   fs.rmSync(process.env.PAYMENT_DB_PATH);
+});
+
+// ---------- following the chat ----------
+const talk = (count, by = 'someone') => { for (let k = 0; k < count; k++) chat.push({ id: nextId(), by }); };
+const cardsSent = () => sent.filter((m) => m.payload.flags & MessageFlags.IsComponentsV2);
+
+test('an open card moves under the chat once three messages bury it, without pinging', async () => {
+  const { sid } = await open(['Ayam'], { roles: ['77'] });
+  talk(2); await nitip.tick(w.client);
+  assert.equal(cardsSent().length, 0);
+  talk(1); await nitip.tick(w.client); await nitip.tick(w.client);
+  assert.equal(cardsSent().length, 1); // once, not every minute
+  const [card] = cardsSent();
+  assert.deepEqual(card.payload.allowedMentions, { parse: [] });
+  assert.ok(card.payload.flags & MessageFlags.SuppressNotifications);
+  assert.deepEqual(deleted, ['700']);
+  assert.equal(N.getSession(sid).messageId, card.id);
+  assert.equal(N.getSession(sid).oldCards, undefined);
+});
+
+test('an order moves a buried card at once, shows the order, and later edits go to the new card', async () => {
+  const { sid } = await open(['Ayam']);
+  await order(ANI, sid, 0, { m0: ['Paha'] });
+  assert.equal(cardsSent().length, 0); // nothing below: edited in place
+  assert.match(textOf(cards.get('700')), /Paha/);
+  talk(5);
+  await Promise.all([order(BUDI, sid, 0, { m0: ['Dada'] }), order(OWNER, sid, 0, { m0: ['Paha'] })]);
+  assert.equal(cardsSent().length, 1);
+  const { messageId } = N.getSession(sid);
+  assert.match(textOf(cards.get(messageId) || cardsSent()[0].payload), /3 orang/);
+});
+
+test('a closed card, or one somebody deleted, is not posted again', async () => {
+  const { sid } = await open(['Ayam']);
+  talk(5);
+  await act(OWNER, `ntp|close|${sid}`, { from: 'panel' }); await nitip.tick(w.client);
+  const b = await open(['Kopi']);
+  deleted.push('700'); talk(5); await nitip.tick(w.client);
+  assert.equal(cardsSent().length, 0);
+  assert.equal(N.getSession(b.sid).messageId, '700');
+});
+
+test('several open cards do not bury each other', async () => {
+  for (let k = 0; k < 4; k++) await open(['Ayam']);
+  Object.values(N.readDB().sessions).forEach((s) => N.updateSession(s.id, (x) => { x.messageId = nextId(); chat.push({ id: x.messageId, by: 'siggy' }); return {}; }));
+  talk(3); await nitip.tick(w.client);
+  const after = cardsSent().length;
+  await nitip.tick(w.client); await nitip.tick(w.client);
+  assert.equal(after, 4);
+  assert.equal(cardsSent().length, 4);
+});
+
+test('if posting fails the old card is still updated; if deleting fails it is retried', async () => {
+  const { sid } = await open(['Ayam']);
+  talk(4); failSend = true;
+  await order(ANI, sid, 0, { m0: ['Paha'] });
+  assert.match(textOf(cards.get('700')), /Paha/);
+  assert.deepEqual(deleted, []);
+  failSend = false; failDelete = new Error('503');
+  await nitip.tick(w.client);
+  assert.deepEqual(N.getSession(sid).oldCards, ['700']);
+  failDelete = null; await nitip.tick(w.client);
+  assert.deepEqual(deleted, ['700']);
+  assert.equal(cardsSent().length, 1);
+});
+
+test('a card left open for hours stops following the chat', async () => {
+  const { sid } = await open(['Ayam']);
+  N.updateSession(sid, (s) => { s.createdAt = Date.now() - 7 * 3600e3; return {}; });
+  talk(9); await nitip.tick(w.client);
+  assert.equal(cardsSent().length, 0);
 });
