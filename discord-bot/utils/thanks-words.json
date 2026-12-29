@@ -1,5 +1,5 @@
 {
-  "_note": "Thanks words for the 'kek keong' reply. prefix = matches the start of a word (AutoMod 'word*'), exact = whole word only (AutoMod 'word'), anywhere = non-Latin scripts without spaces (AutoMod '*word*'). Left out on purpose because they collide with ordinary words: tak (ID 'not'), takk* (takkan), toda (ES 'all'), tack (EN), dank (EN slang), cam on (camera on), rahmat/rahmet (names), domo, spc. special = words with their own reply; the approval entry (ok, kk, acc, approve ...) answers with a clapping Siggy, short words are exact so 'ok' doesn't hit 'oktober'.",
+  "_note": "Thanks words for the 'kek keong' reply. prefix = matches the start of a word (AutoMod 'word*'), exact = whole word only (AutoMod 'word'), anywhere = non-Latin scripts without spaces (AutoMod '*word*'). Left out on purpose because they collide with ordinary words: tak (ID 'not'), takk* (takkan), toda (ES 'all'), tack (EN), dank (EN slang), cam on (camera on), rahmat/rahmet (names), domo, spc. special = words with their own reply; the approval entry (ok, kk, acc, approve ...) answers with a clapping Siggy, short words are exact so 'ok' doesn't hit 'oktober'. always = the reply is always a GIF, never the text.",
   "prefix": [
     "thank",
     "thx",
@@ -145,6 +145,14 @@
   ],
   "_note_special": "special = words that get their own reply instead of kek keong. Each entry's prefix words go into the same AutoMod rule as 'word*'. gifs = folder under assets/ whose GIFs sometimes replace the text reply.",
   "special": [
+    {
+      "exact": [
+        "the fool"
+      ],
+      "reply": "THE FOOL 🃏",
+      "gifs": "the-fool",
+      "always": true
+    },
     {
       "prefix": [
         "bokur"

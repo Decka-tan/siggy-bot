@@ -76,6 +76,7 @@ Half the time the reply is a GIF instead of text.
 | ok, oke, approve, setuju, mantap, gaskeun... | kek anjing laut 🦭 | `assets/tepuk-tangan` |
 | babu, beliin... | kek babu 🧹 | `assets/babu` |
 | scrutinize... | -1 laut 🌊 | `assets/scrutinize` |
+| the fool | always the GIF | `assets/the-fool` |
 
 The word list lives in [`discord-bot/utils/thanks-words.json`](discord-bot/utils/thanks-words.json). Admins are skipped
 by AutoMod, so they only get a reply when they mention Siggy.

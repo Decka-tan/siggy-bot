@@ -751,6 +751,7 @@ const SPECIAL_REPLIES = (THANKS_WORDS.special || []).map((s) => ({
   replies: s.replies || null, // several texts: one is picked at random each time
   folder: s.gifs || null,
   gifs: s.gifs ? gifsIn(s.gifs) : [],
+  always: !!s.always, // the GIF is the whole point (the fool): never the text
 }));
 const KEK_KEONG = { reply: 'kek keong \u{1F40C}', folder: 'kek-keong', gifs: gifsIn('kek-keong') };
 // Collection name for a GIF folder, e.g. a win in another category than the one just shown.
@@ -800,7 +801,7 @@ async function handleKoleksi(interaction) {
   });
 }
 
-async function replyKekKeong(channelOrId, messageId, { reply, replies, gifs, folder } = KEK_KEONG, user = {}) {
+async function replyKekKeong(channelOrId, messageId, { reply, replies, gifs, folder, always } = KEK_KEONG, user = {}) {
   if (thanksReplied.has(messageId)) return;
   thanksReplied.add(messageId);
   if (thanksReplied.size > 500) thanksReplied.delete(thanksReplied.values().next().value);
@@ -814,7 +815,7 @@ async function replyKekKeong(channelOrId, messageId, { reply, replies, gifs, fol
       return;
     }
     // In #siggy-spam every GIF goes into a collection, so GIFs are rarer there (Daffa, 7 Dec 2026).
-    const gifChance = channel.id === CARD_DROP_CHANNEL ? COLLECTION_GIF_CHANCE : REPLY_GIF_CHANCE;
+    const gifChance = always ? 1 : channel.id === CARD_DROP_CHANNEL ? COLLECTION_GIF_CHANCE : REPLY_GIF_CHANCE;
     const gif = gifs.length && Math.random() < gifChance ?gifs[Math.floor(Math.random() * gifs.length)] : null;
     const gifName = gif ? require('path').basename(gif) : null;
     // Every GIF shown in #siggy-spam goes into the person's collection
