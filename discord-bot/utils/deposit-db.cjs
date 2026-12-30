@@ -77,6 +77,38 @@ function addEntry(ownerId, person, amount, at = Date.now(), from = []) {
   return saved === false && !out?.error ? { error: 'save' } : out;
 }
 
+/**
+ * Take back one entry by the key of the transfer behind it: the money never came. Bills already paid
+ * with it are opened again, newest first, until the balance is not below zero.
+ * Returns { account, balance, reopened: [{ invoiceId, title, amount }] } or null.
+ */
+function dropEntry(ownerId, key) {
+  let out = null;
+  invoiceDb.updateDB((db) => {
+    const account = accountsOf(db, ownerId).find((a) => a.entries.some((e) => (e.from || []).includes(key)));
+    if (!account) return false;
+    account.entries = account.entries.filter((e) => !(e.from || []).includes(key));
+    const reopened = [];
+    for (const { invoice, p } of rowsOf(db, account.id).sort((a, b) => b.invoice.createdAt - a.invoice.createdAt)) {
+      if (balanceOf(db, account) >= 0) break;
+      p.paid = false;
+      delete p.deposit;
+      reopened.push({ invoiceId: invoice.id, title: invoice.title || 'Tagihan', amount: num(p.amount) });
+    }
+    out = { account, balance: balanceOf(db, account), reopened };
+  });
+  return out;
+}
+
+/** What each of these people ({ userId, name }) has left with this owner, in the same order. */
+function balancesFor(ownerId, persons) {
+  const db = invoiceDb.readDB();
+  const accounts = accountsOf(db, ownerId);
+  if (!accounts.length) return persons.map(() => 0);
+  const same = matcher(db);
+  return persons.map((p) => { const a = accounts.find((x) => same(x, p)); return a ? balanceOf(db, a) : 0; });
+}
+
 /** Take one unpaid row off its owner's deposit. Changes `db`; returns what happened, or null without a deposit. */
 function payRow(db, invoice, index, same) {
   const p = invoice.participants[index];
@@ -227,4 +259,4 @@ const openTotal = (ownerId, person) => openRows(invoiceDb.readDB(), { ...person,
 /** Money put in for this owner: [{ amount, at, from, name, userId }]. */
 const entriesOf = (ownerId) => { const db = invoiceDb.readDB(); return accountsOf(db, ownerId).flatMap((a) => a.entries.map((e) => ({ ...e, name: a.name, userId: a.userId }))); };
 
-module.exports = { addEntry, entriesOf, accountFrom, isUsed, holdersFor, nameFor, recentlyPaid, openTotal, applyDeposits, payOpenRows, view, summary, knownPeople, movedBetween, isId };
+module.exports = { addEntry, dropEntry, balancesFor, entriesOf, accountFrom, isUsed, holdersFor, nameFor, recentlyPaid, openTotal, applyDeposits, payOpenRows, view, summary, knownPeople, movedBetween, isId };

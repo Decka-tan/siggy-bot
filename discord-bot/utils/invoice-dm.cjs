@@ -1,7 +1,9 @@
 /**
  * INVOICE DM NOTICES
  *
- * When an invoice is created Siggy DMs every participant ("🧾 Invoice Baru!").
+ * When an invoice is created Siggy DMs every participant. Three kinds, told apart by the
+ * header, so nobody reads "please pay" on something that costs them nothing (Daffa, 30 Dec 2026):
+ *   who has to pay, whose share is already paid (deposit, reward), and who made the bill.
  * When the invoice is deleted those DMs are edited to say it was cancelled, so
  * nobody pays a bill that no longer exists (Daffa, 26 Nov 2026).
  *
@@ -12,20 +14,57 @@
  */
 
 const NEW_INVOICE_HEADER = '🧾 **Invoice Baru!**';
+const DEPOSIT_HEADER = '✅ **Lunas, dipotong dari deposit!**';
+const PAID_HEADER = '✅ **Udah lunas!**';
+const CREATOR_HEADER = '🧾 **Invoice kamu udah jadi!**';
+const HEADERS = [NEW_INVOICE_HEADER, DEPOSIT_HEADER, PAID_HEADER, CREATOR_HEADER];
 const SEARCH_LIMIT = 100;
 
 const isRealUser = (id) => id && !String(id).startsWith('unknown_');
 const rupiah = (n) => (isNaN(n) ? 0 : Number(n)).toLocaleString('id-ID');
 
 const PAY_NOTE = '_Silakan lunasi secepatnya. Terima kasih!_';
-const DEPOSIT_NOTE = '_Udah lunas, kepotong dari deposit kamu.';
+const DEPOSIT_NOTE = '_Gak perlu transfer lagi._';
+const PAID_NOTE = '_Bagian kamu udah ditandai lunas, gak perlu bayar._';
+const CREATOR_NOTE = '_Kamu yang nagih, jadi gak ada yang perlu kamu bayar._';
 
-/** deposit = this row's result from deposit-db applyDeposits, if the person has a deposit. */
+const money = (n) => `${n < 0 ? '-' : ''}Rp ${rupiah(Math.abs(n))}`;
+
+/** For whoever made the bill: what it adds up to and how much is still out. */
+function creatorText(invoice, row) {
+  const rows = invoice.participants || [];
+  const others = rows.filter((p) => !p.paid && p.userId !== row.userId);
+  return `${CREATOR_HEADER}\n\n` +
+    `**${invoice.title || 'Untitled'}**\n` +
+    `💰 Total: ${money(rows.reduce((t, p) => t + (Number(p.amount) || 0), 0))}, ${rows.length} orang\n` +
+    `👤 Bagian kamu sendiri: ${money(row.amount)}\n` +
+    `📅 Tanggal: ${invoice.date}\n` +
+    (others.length ? `⏳ Yang belum bayar: ${others.length} orang, ${money(others.reduce((t, p) => t + (Number(p.amount) || 0), 0))}\n\n` : '✅ Semuanya udah lunas\n\n') +
+    CREATOR_NOTE;
+}
+
+/** The share is paid already: nothing to do, and the header has to say so. */
+function paidText(invoice, amount, deposit) {
+  return `${deposit ? DEPOSIT_HEADER : PAID_HEADER}\n\n` +
+    `Invoice: **${invoice.title || 'Untitled'}**\n` +
+    `💰 Jumlah: Rp ${rupiah(amount)}\n` +
+    (deposit ? `💳 Sisa deposit: ${money(deposit.balance)}\n` : '') +
+    `📅 Tanggal: ${invoice.date}\n` +
+    `👤 Dibuat oleh: ${invoice.creator.username}\n\n` +
+    (deposit ? DEPOSIT_NOTE : PAID_NOTE);
+}
+
+/** The DM for one row. deposit = its result from deposit-db applyDeposits, if the person has a deposit. */
+function noticeText(invoice, row, deposit = null) {
+  if (row.userId && row.userId === invoice.creator?.id) return creatorText(invoice, row);
+  if (deposit?.paid) return paidText(invoice, row.amount, deposit);
+  if (row.paid) return paidText(invoice, row.amount, null);
+  return newInvoiceText(invoice, row.amount, deposit);
+}
+
 function newInvoiceText(invoice, amount, deposit = null) {
-  const money = (n) => `${n < 0 ? '-' : ''}Rp ${rupiah(Math.abs(n))}`;
-  const note = !deposit ? PAY_NOTE
-    : deposit.paid ? `${DEPOSIT_NOTE} Sisa saldo: ${money(deposit.balance)}_`
-      : `💰 Deposit kamu tinggal ${money(deposit.balance)}, gak cukup, jadi belum kepotong.\n\n${PAY_NOTE}`;
+  const note = deposit
+    ? `💰 Deposit kamu tinggal ${money(deposit.balance)}, gak cukup, jadi belum kepotong.\n\n${PAY_NOTE}` : PAY_NOTE;
   return `${NEW_INVOICE_HEADER}\n\n` +
     `Kamu ditambahkan ke invoice: **${invoice.title || 'Untitled'}**\n` +
     `💰 Jumlah: Rp ${rupiah(amount)}\n` +
@@ -39,9 +78,12 @@ const REFUNDED_NOTE = '_Invoice ini udah dihapus sama pembuatnya, deposit kamu b
 
 /** Turn the original DM into the cancelled one, keeping the figures the person saw. */
 function cancelledText(original) {
-  return original
-    .replace(NEW_INVOICE_HEADER, '🗑️ **Invoice Dihapus**')
+  const header = HEADERS.find((h) => original.startsWith(h));
+  return (header ? original.replace(header, '🗑️ **Invoice Dihapus**') : original)
     .replace(/_Silakan lunasi[^\n]*_\s*$/, CANCELLED_NOTE)
+    .replace(PAID_NOTE, CANCELLED_NOTE)
+    .replace(CREATOR_NOTE, '_Udah kamu hapus._')
+    .replace(DEPOSIT_NOTE, REFUNDED_NOTE)
     .replace(/_Udah lunas, kepotong dari deposit[^\n]*_\s*$/, REFUNDED_NOTE);
 }
 
@@ -83,7 +125,7 @@ async function retractInvoiceNotices(client, invoice) {
       } else {
         msg = await findLegacyNotice(client, p.userId, invoice);
       }
-      if (!msg || !msg.content.startsWith(NEW_INVOICE_HEADER)) { missing++; continue; }
+      if (!msg || !HEADERS.some((h) => msg.content.startsWith(h))) { missing++; continue; }
       await msg.edit({ content: cancelledText(msg.content) });
       edited++;
     } catch (err) {
@@ -95,4 +137,4 @@ async function retractInvoiceNotices(client, invoice) {
   return { edited, missing };
 }
 
-module.exports = { newInvoiceText, cancelledText, retractInvoiceNotices, findLegacyNotice };
+module.exports = { noticeText, cancelledText, retractInvoiceNotices, findLegacyNotice };

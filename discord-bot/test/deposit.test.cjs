@@ -16,7 +16,7 @@ const db = require('../utils/invoice-db.cjs');
 const D = require('../utils/deposit-db.cjs');
 const cmd = require('../commands/deposit.cjs');
 const simple = require('../commands/invoice-simple.cjs');
-const { newInvoiceText, cancelledText } = require('../utils/invoice-dm.cjs');
+const { noticeText, cancelledText } = require('../utils/invoice-dm.cjs');
 
 const OWNER = { id: '100000000000000001', username: 'owner' };
 const ANI = { id: '100000000000000002', username: 'ani' };
@@ -65,9 +65,12 @@ test('a new bill is paid from the deposit, the DM says what is left, others stil
   assert.match(cmd.depositLines(deposits), /ani kepotong Rp 15\.000 dari deposit, sisa Rp 85\.000/);
   assert.match(flat(edits.get(saved.messageId)), /✅ deposit/);
   const to = Object.fromEntries(dms);
-  assert.match(to[ANI.id], /Udah lunas, kepotong dari deposit kamu\. Sisa saldo: Rp 85\.000/);
+  assert.match(to[ANI.id], /^✅ \*\*Lunas, dipotong dari deposit!\*\*[^]*Sisa deposit: Rp 85\.000[^]*Gak perlu transfer lagi/);
   assert.doesNotMatch(to[ANI.id], /Silakan lunasi/);
-  assert.match(to[BUDI.id], /Silakan lunasi/);
+  assert.match(to[BUDI.id], /^🧾 \*\*Invoice Baru!\*\*[^]*Silakan lunasi/);
+  // Whoever made it is not asked to pay themself.
+  assert.match(to[OWNER.id], /^🧾 \*\*Invoice kamu udah jadi!\*\*[^]*Total: Rp 37\.000, 3 orang[^]*Bagian kamu sendiri: Rp 9\.000[^]*belum bayar: 1 orang, Rp 13\.000/);
+  assert.doesNotMatch(to[OWNER.id], /Silakan lunasi/);
 });
 
 test('not enough balance: nothing is taken, and both sides are told', async () => {
@@ -104,8 +107,14 @@ test('deleting the bill, or unticking the row, gives the money back; ticking aga
   assert.equal(bal(OWNER, 'ani'), 100000);
   db.markParticipantPaidByIndex(b.invoice.id, 0, true); // paid by transfer this time
   assert.equal(bal(OWNER, 'ani'), 100000);
-  const dm = newInvoiceText({ title: 'x', date: 'd', creator: OWNER }, 1000, { paid: true, balance: 5 });
-  assert.match(cancelledText(dm), /deposit kamu balik lagi/);
+  const inv = { title: 'x', date: 'd', creator: OWNER, participants: [row(ANI, 1000), row(OWNER, 500)] };
+  const gone = (r, dep) => cancelledText(noticeText(inv, r, dep));
+  assert.match(gone(row(ANI, 1000), { paid: true, balance: 5 }), /^🗑️ \*\*Invoice Dihapus[^]*deposit kamu balik lagi/);
+  assert.match(gone({ ...row(ANI, 1000), paid: true }), /^🗑️ \*\*Invoice Dihapus[^]*gak perlu dibayar/);
+  assert.match(gone(row(ANI, 1000)), /^🗑️ \*\*Invoice Dihapus[^]*gak perlu dibayar/);
+  assert.match(gone(row(OWNER, 500)), /^🗑️ \*\*Invoice Dihapus[^]*Udah kamu hapus/);
+  // DMs sent before the kinds were split.
+  assert.match(cancelledText('🧾 **Invoice Baru!**\n\n_Udah lunas, kepotong dari deposit kamu. Sisa saldo: Rp 0_'), /Dihapus[^]*balik lagi/);
 });
 
 test('fixing the amount moves the balance; a new name hands the bill to that person', async () => {

@@ -444,7 +444,7 @@ test('the card shows what each stage needs, and billing works straight from it',
   await order(ANI, sid, 0, { m0: ['Paha'], o0: [] });
   assert.ok(!labels().includes('Jadiin tagihan'));
   await act(OWNER, `ntp|close|${sid}`, { from: 'panel' });
-  assert.deepEqual(labels(), ['Jadiin tagihan', 'Copy recap', 'Ada yang habis', 'Atur']);
+  assert.deepEqual(labels(), ['Jadiin tagihan', 'Copy recap', 'Ada yang habis', 'Bayar duluan', 'Atur']);
 
   assert.match((await act(ANI, `ntp|billform|${sid}`)).replies[0].content, /cuma buat/);
   assert.ok((await act(OWNER, `ntp|soldform|${sid}`)).modal);

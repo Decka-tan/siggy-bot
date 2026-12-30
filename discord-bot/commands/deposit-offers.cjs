@@ -90,49 +90,64 @@ async function payerSaysYes(interaction, token, one) {
   if (a.payerId !== interaction.user.id) return refuse(interaction, '❌ Ini bukan bukti kamu.');
   const holder = a.holders.find((h) => h.id === (one || interaction.values?.[0]));
   if (!holder) return refuse(interaction, 'Orangnya gak ada di daftar.');
-  const now = Date.now();
-  const recent = (offers.get(a.payerId) || []).filter((t) => now - t < OFFERS.perMs);
-  if (recent.length >= OFFERS.max) return interaction.update({ content: '⏳ Udah banyak bukti yang kamu kirim barusan. Tunggu diproses dulu ya.', components: [] });
+  if (tooMany(a.payerId)) return interaction.update({ content: TOO_MANY, components: [] });
   asked.delete(token); // a second click finds nothing
-  offers.set(a.payerId, [...recent, now]);
   await interaction.deferUpdate(); // reading the picture takes longer than Discord waits
-  const done = (content) => interaction.editReply({ content, components: [], allowedMentions: { parse: [] } });
+  const read = a.image ? await lib().amounts.inspectProof(a.image) : null;
+  const amount = read?.amounts.length === 1 ? read.amounts[0] : 0;
+  const content = await toHolder({ client: interaction.client, payer: interaction.user, holder, files: a.files, read, amount });
+  return interaction.editReply({ content, components: [], allowedMentions: { parse: [] } });
+}
 
-  const { finance, proofs, amounts } = lib();
-  const read = a.image ? await amounts.inspectProof(a.image) : null;
+const TOO_MANY = '⏳ Udah banyak bukti yang kamu kirim barusan. Tunggu diproses dulu ya.';
+const recentOffers = (payerId) => (offers.get(payerId) || []).filter((t) => Date.now() - t < OFFERS.perMs);
+const tooMany = (payerId) => recentOffers(payerId).length >= OFFERS.max;
+
+/**
+ * Pass a proof on to whoever holds the money, to take in or refuse. Returns what to tell the payer.
+ * order = { sid, title, amount } when it pays for a nitip up front (commands/prepay.cjs).
+ */
+async function toHolder({ client, payer, holder, files, read, amount, order = null }) {
+  if (tooMany(payer.id)) return TOO_MANY;
+  offers.set(payer.id, [...recentOffers(payer.id), Date.now()]);
+  const { finance, proofs } = lib();
   const hash = read?.hash.slice(0, 24);
   if (hash && (D.isUsed(`img:${hash}`) || (finance.isOwner(holder.id) && proofs.isReused(finance, read)))) {
-    return done('❌ Bukti ini udah pernah dipakai, jadi gak Siggy proses lagi.');
+    return '❌ Bukti ini udah pernah dipakai, jadi gak Siggy proses lagi.';
   }
-  const amount = read?.amounts.length === 1 ? read.amounts[0] : 0;
-  const name = D.nameFor(holder.id, a.payerId, interaction.user.username);
-  const paid = amount ? D.recentlyPaid(holder.id, { userId: a.payerId, name }, amount, now - 3 * DAY_MS) : null;
+  const name = D.nameFor(holder.id, payer.id, payer.username);
+  const paid = amount && !order ? D.recentlyPaid(holder.id, { userId: payer.id, name }, amount, Date.now() - 3 * DAY_MS) : null;
   try {
-    const user = await interaction.client.users.fetch(holder.id);
+    const user = await client.users.fetch(holder.id);
     await user.send({
-      content: [
+      content: (order ? [
+        `📸 **${md(name)} bayar duluan ${rp(order.amount)} buat ${md(order.title)}**`,
+        'Cek dulu duitnya beneran masuk. Begitu lo terima, dia langsung lunas pas tagihannya jadi.',
+        amount && amount !== order.amount && `⚠️ Di buktinya **${rp(amount)}**, bukan ${rp(order.amount)}.`,
+        !amount && '🔍 Nominal di bukti gak kebaca, cek sendiri ya.',
+      ] : [
         `📸 **${md(name)} mau titip deposit${amount ? ` ${rp(amount)}` : ''}**`,
         'Dia gak punya tagihan yang belum lunas ke lo. Cek dulu duitnya beneran masuk.',
         paid && `⚠️ Nominalnya sama kayak tagihan **${md(paid)}** yang udah lunas. Pastiin ini transfer yang beda.`,
         !amount && '🔍 Nominal di bukti gak kebaca, nanti isi sendiri.',
-      ].filter(Boolean).join('\n'),
-      files: a.files,
+      ]).filter(Boolean).join('\n'),
+      files: files.slice(0, 10),
       components: [row(
-        button(id('take', a.payerId, amount, hash || ''), 'Masukin deposit', ButtonStyle.Success),
-        button(id('no', a.payerId), 'Tolak', ButtonStyle.Danger),
+        button(id('take', payer.id, amount || order?.amount || 0, hash || '', ...(order ? [order.sid] : [])), order ? 'Udah masuk' : 'Masukin deposit', ButtonStyle.Success),
+        button(id('no', payer.id), 'Tolak', ButtonStyle.Danger),
       )],
       allowedMentions: { parse: [] },
     });
   } catch (e) {
     console.log('[Deposit] proof not delivered:', e.message);
-    return done(`❌ Gagal nerusin ke ${md(holder.name)}. Coba kirim ulang, atau hubungi langsung.`);
+    return `❌ Gagal nerusin ke ${md(holder.name)}. Coba kirim ulang, atau hubungi langsung.`;
   }
   if (finance.isOwner(holder.id)) require('../lib/bca-sync.cjs').requestForCreator(holder.id, 'proof');
-  return done(`✅ Diterusin ke **${md(holder.name)}**. Saldo kamu nambah begitu dia terima.`);
+  return `✅ Diterusin ke **${md(holder.name)}**. ${order ? 'Begitu dia terima, kamu langsung lunas pas tagihannya jadi.' : 'Saldo kamu nambah begitu dia terima.'}`;
 }
 
 /** The holder's side. The message sits in their own DM, so whoever presses it is the holder. */
-async function holderTakes(interaction, payerId, amountText, hash) {
+async function holderTakes(interaction, payerId, amountText, hash, sid) {
   const me = interaction.user;
   const person = { userId: payerId, name: null };
   if (!D.isId(payerId) || payerId === me.id) return refuse(interaction, 'Tombolnya gak dikenal.');
@@ -140,7 +155,7 @@ async function holderTakes(interaction, payerId, amountText, hash) {
   if (!interaction.isModalSubmit?.()) {
     // Easy to count the same transfer twice: once from the bank card, once from its proof.
     const twin = D.entriesOf(me.id).find((e) => e.userId === payerId && Number(e.amount) > 0 && (!known || Number(e.amount) === known) && Date.now() - e.at < DAY_MS);
-    return interaction.showModal(new ModalBuilder().setCustomId(id('take', payerId, amountText, hash)).setTitle('Masukin deposit')
+    return interaction.showModal(new ModalBuilder().setCustomId(id('take', payerId, amountText, hash, ...(sid ? [sid] : []))).setTitle('Masukin deposit')
       .addLabelComponents(ui.amountField('Berapa yang masuk?', twin ? `Awas dobel: ${rp(twin.amount)} dari dia udah dicatet ${day(twin.at)}` : 'Samain sama yang masuk ke rekening', known || null)));
   }
   const amount = parseAmount(interaction.fields.getTextInputValue('amount'));
@@ -161,7 +176,8 @@ async function holderTakes(interaction, payerId, amountText, hash) {
   await finish(line, [row(openButton(r.account))]);
   // The statement and this screenshot can't settle a bill with the same money later.
   if (mine) await proofs.recordManual({ creatorId: me.id, payerId, names: [person.name, payer?.username], amount, items: [], attachments: [...(interaction.message.attachments?.values() || [])] });
-  const delivered = await ui.tell(interaction.client, r.account, ui.depositInText(interaction, amount, r.balance));
+  const order = sid ? await require('./prepay.cjs').arrived(interaction.client, sid, payerId).catch((e) => { console.error('[Prepay] after a deposit:', e.message); return ''; }) : '';
+  const delivered = await ui.tell(interaction.client, r.account, `${ui.depositInText(interaction, amount, r.balance)}${order ? `\n\n${order}` : ''}`);
   await finish(`${line}\n${sent(r.account, delivered)}`, [row(openButton(r.account))]);
 }
 
@@ -171,12 +187,12 @@ async function holderRefuses(interaction, payerId) {
 }
 
 async function handleOffer(interaction) {
-  const [, action, a, b, c] = interaction.customId.split('|');
+  const [, action, a, b, c, d] = interaction.customId.split('|');
   if (action === 'card') return fromCard(interaction, a);
   if (action === 'ask') return payerSaysYes(interaction, a, b);
-  if (action === 'take') return holderTakes(interaction, a, b, c);
+  if (action === 'take') return holderTakes(interaction, a, b, c, d);
   if (action === 'no') return holderRefuses(interaction, a);
   if (action === 'open') return interaction.reply({ ...ui.accountPanel(interaction.user, a), ephemeral: true });
 }
 
-module.exports = { PREFIX, offerFromProof, handleOffer };
+module.exports = { PREFIX, toHolder, offerFromProof, handleOffer };

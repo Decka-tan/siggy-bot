@@ -72,12 +72,12 @@ const who = (o) => (o.userId && !o.byName ? `<@${o.userId}>` : `**${md(o.name)}*
 const problem = (msg) => ({ content: msg, embeds: [], components: [], ephemeral: true, allowedMentions: { parse: [] } });
 
 // ---------- public card ----------
-function orderLines(orders, budget) {
+function orderLines(orders, budget, covered) {
   const out = [];
   let used = 0;
   for (const o of orders) {
     const price = N.unpriced(o.lines) ? 'harga nyusul' : N.short(N.sum(o.lines));
-    const l = `${who(o)} **${price}** ${md(o.lines.map(N.lineText).join(', '))}`;
+    const l = `${who(o)} **${price}**${covered.has(o.key) ? ' ✅' : ''} ${md(o.lines.map(N.lineText).join(', '))}`;
     if (used + l.length > budget) { out.push(`dan ${orders.length - out.length} orang lagi, lengkapnya di **Atur**`); break; }
     out.push(l);
     used += l.length + 1;
@@ -115,6 +115,8 @@ function cardComponents(s) {
   const places = N.activePlaces(s);
   const all = N.people(s);
   const open = s.status === 'open';
+  // On a bill the ticks are the bill's own business.
+  const covered = open || s.status === 'closed' ? require('./prepay.cjs').coveredKeys(s) : new Set();
   const box = new ContainerBuilder().setAccentColor(COLOR[s.status]);
   box.addMediaGalleryComponents(new MediaGalleryBuilder().addItems((i) => i.setURL(bannerUrl(s.status)).setDescription(BANNER[s.status])));
   box.addTextDisplayComponents(text(`Yang beli <@${s.creator.id}>${open ? `\n${statusLine(s)}` : ''}`));
@@ -131,12 +133,12 @@ function cardComponents(s) {
           .addTextDisplayComponents(text(`${title}\n-# ${here.length ? `${here.length} orang` : menuTeaser(p.name)}`))
           .setButtonAccessory(button(id('form', s.id, p.index), 'Pesen', ButtonStyle.Success)));
       } else box.addTextDisplayComponents(text(title));
-      if (here.length) box.addTextDisplayComponents(text(orderLines(here, CARD_BUDGET / places.length)));
+      if (here.length) box.addTextDisplayComponents(text(orderLines(here, CARD_BUDGET / places.length, covered)));
     }
     if (all.length) {
       const missing = all.filter((o) => N.unpriced(o.lines)).length;
       box.addSeparatorComponents(line());
-      box.addTextDisplayComponents(text(`**${all.length} orang, ${N.rp(N.total(s))}**${missing ? `\n-# ${missing} orang harganya nyusul` : ''}`));
+      box.addTextDisplayComponents(text(`**${all.length} orang, ${N.rp(N.total(s))}**${missing ? `\n-# ${missing} orang harganya nyusul` : ''}${covered.size ? `\n-# ✅ ${covered.size} orang udah kebayar` : ''}`));
     }
   }
 
@@ -151,6 +153,7 @@ function cardComponents(s) {
     ));
     buttons.push(button(id('soldform', s.id), 'Ada yang habis', ButtonStyle.Secondary, '🚫'));
   }
+  if ((open || s.status === 'closed') && all.some((o) => o.userId && o.userId !== s.creator.id)) buttons.push(button(id('prepay', s.id), 'Bayar duluan', ButtonStyle.Secondary, '💸'));
   const bill = s.status === 'billed' && billUrl(s);
   if (bill) buttons.push(new ButtonBuilder().setURL(bill).setLabel('Lihat tagihan').setStyle(ButtonStyle.Link).setEmoji('🧾'));
   buttons.push(button(id('manage', s.id), 'Atur', ButtonStyle.Secondary, '⚙️'));
@@ -651,6 +654,7 @@ async function submitBill(interaction, s) {
       title: N.clean(draft.title) || 'Makan siang', date: N.wibDate(s.createdAt), participants: parsed.participants,
     });
     const done = N.finishBilling(s.id, invoice.id);
+    await require('./prepay.cjs').settleLate(interaction.client, s.id);
     await refreshCard(interaction.client, s.id);
     const link = `https://discord.com/channels/${s.guildId}/${channelId}/${invoice.messageId}`;
     const gifts = rewards.map((r) => `\n<@${r.userId}> gratis ${N.rp(r.amount)}, hadiah koleksi GIF ${r.category}.`).join('') + require('./deposit.cjs').depositLines(deposits);
@@ -725,6 +729,7 @@ async function handleNitipInteraction(interaction) {
       const lines = N.linesOf(s, order);
       return lines.length === 1 ? interaction.showModal(editModal(s, order, order.lines.indexOf(lines[0]))) : show(interaction, orderPanel(s, me, me));
     }
+    case 'prepay': return require('./prepay.cjs').start(interaction, s);
     case 'edit': {
       const [index, tag] = interaction.values ? interaction.values[0].split(SEP) : args.slice(1);
       const order = N.findOrder(s, args[0]);

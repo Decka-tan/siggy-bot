@@ -419,14 +419,17 @@ async function matchParticipantsToGuild(invoice, guild) {
  * Send DM notifications to invoice participants
  */
 async function sendInvoiceNotifications(invoice, guild, deposits = []) {
-  const { newInvoiceText } = require('../utils/invoice-dm.cjs');
+  const { noticeText } = require('../utils/invoice-dm.cjs');
   const notices = [];
   for (const [index, participant] of invoice.participants.entries()) {
     if (participant.userId && participant.userId.startsWith && !participant.userId.startsWith('unknown_')) {
       try {
         const user = await guild.client.users.fetch(participant.userId);
         if (user && !user.bot) {
-          const sent = await user.send({ content: newInvoiceText(invoice, participant.amount, deposits.find((d) => d.index === index)) });
+          const deposit = deposits.find((d) => d.index === index);
+          const content = noticeText(invoice, participant, deposit);
+          // Paid off a deposit = the same sticker as any other bill that gets settled.
+          const sent = deposit?.paid ? await sendWithPaidSticker(user, content) : await user.send({ content });
           notices.push({ userId: participant.userId, channelId: sent.channelId, messageId: sent.id });
         }
       } catch (err) {

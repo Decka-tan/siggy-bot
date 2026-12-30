@@ -28,6 +28,8 @@ const rp = (n) => `Rp ${Number(n || 0).toLocaleString('id-ID')}`;
 const wibDay = (ms) => new Date(ms + 7 * 3600e3).toISOString().slice(0, 10);
 const dayMs = (day) => Date.parse(`${day}T00:00:00Z`);
 const lower = (s) => String(s || '').trim().toLowerCase();
+/** What the money was for: bills, or a deposit made before there was a bill. */
+const purpose = (rec) => (rec.deposit ? `• Bayar duluan ${rec.deposit.title}: ${rp(rec.amount)}` : itemLines(rec.items));
 const itemLines = (items) => items.map((i) => `• ${i.title} (${i.name}): ${rp(i.amount)}`).join('\n').slice(0, 1200);
 
 function defaultDeps() {
@@ -47,7 +49,8 @@ function defaultDeps() {
 }
 
 const button = (label, id, style = 2) => ({ type: 2, style, label: label.slice(0, 80), custom_id: `${PREFIX}${id}` });
-const undoRow = (id) => ({ type: 1, components: [button('↩️ Balikin jadi belum lunas', `undo|${id}`, 4)] });
+const undoRow = (id, label = '↩️ Balikin jadi belum lunas') => ({ type: 1, components: [button(label, `undo|${id}`, 4)] });
+const undoFor = (rec) => undoRow(rec.id, rec.deposit ? '↩️ Batalin depositnya' : undefined);
 
 // ============ which credits are still free ============
 
@@ -122,21 +125,37 @@ async function tryAutoSettle({ client, payer, creatorId, image, options, claimTo
 const isReused = (finance, proof) => Object.values(finance.loadLedger().proofs || {})
   .some((p) => p.hashes?.includes(proof.hash) || p.refs?.some((r) => proof.refs.includes(r)));
 
-async function decide({ payer, creatorId, image, options, claimTotal }, deps) {
+const leave = (why) => { console.log(`[Proof settle] left for confirm: ${why}`); return 'manual'; };
+
+/** The screenshot, when it is good enough to trust before the bank confirms it. Else 'reused' or 'manual'. */
+async function readTrusted({ payer, creatorId, image }, deps) {
   const { finance } = deps;
   if (!finance.isOwner(creatorId) || String(payer.id) === String(creatorId)) return 'manual';
   if (!allowed(payer.id, deps.now())) return 'manual';
   const proof = await deps.inspect(image);
   if (!proof) return 'manual';
+  if (isReused(finance, proof)) return 'reused';
+  if (!proof.receipt) return leave('not a receipt');
+  const today = dayMs(wibDay(deps.now()));
+  if (proof.dates.length && !proof.dates.some((d) => d <= today + DAY_MS && d >= today - FRESH_DAYS * DAY_MS)) return leave('old date');
+  return proof;
+}
+
+/** The statement got here first and settled a bill of one of these people with this very amount. */
+function paidByBank(ledger, amount, canon, nowMs, deps) {
+  return Object.values(ledger.suggestions || {}).some((s) => s.status === 'paid' && s.credit?.amount === amount
+    && dayMs(wibDay(nowMs)) - dayMs(s.credit.day) <= FRESH_DAYS * DAY_MS && canon.has(lower(deps.canonical(s.candidates?.[s.chosen]?.name))));
+}
+
+async function decide({ payer, creatorId, image, options, claimTotal }, deps) {
+  const { finance } = deps;
+  const proof = await readTrusted({ payer, creatorId, image }, deps);
+  if (typeof proof === 'string') return proof;
 
   // From here to the last markPaid there is no await, so nothing can settle in between.
   const nowMs = deps.now();
   if (isReused(finance, proof)) return 'reused';
-
-  const no = (why) => { console.log(`[Proof settle] left for confirm: ${why}`); return 'manual'; };
-  if (!proof.receipt) return no('not a receipt');
-  const today = dayMs(wibDay(nowMs));
-  if (proof.dates.length && !proof.dates.some((d) => d <= today + DAY_MS && d >= today - FRESH_DAYS * DAY_MS)) return no('old date');
+  const no = leave;
 
   const fits = options.map((o) => readItems(deps, o, creatorId)).filter((items) => items && proof.amounts.includes(sum(items)));
   if (fits.length !== 1) return no(`${fits.length} fitting choices`);
@@ -150,10 +169,7 @@ async function decide({ payer, creatorId, image, options, claimTotal }, deps) {
     names, amount: sum(items), items, hashes: [proof.hash], refs: proof.refs,
   };
   const blocked = finance._updateLedger((ledger) => {
-    // The statement got here first and settled a bill with this very transfer.
-    const paidByBank = Object.values(ledger.suggestions || {}).some((s) => s.status === 'paid' && s.credit?.amount === rec.amount
-      && today - dayMs(s.credit.day) <= FRESH_DAYS * DAY_MS && canon.has(lower(deps.canonical(s.candidates?.[s.chosen]?.name))));
-    if (paidByBank) return 'the bank statement already settled this amount';
+    if (paidByBank(ledger, rec.amount, canon, nowMs, deps)) return 'the bank statement already settled this amount';
     save(ledger, rec, nowMs);
     return null;
   });
@@ -171,6 +187,69 @@ async function decide({ payer, creatorId, image, options, claimTotal }, deps) {
     throw e;
   }
   return rec;
+}
+
+/**
+ * Someone pays for an order before there is a bill (commands/prepay.cjs): the money goes into their
+ * deposit, trusted on the same terms as a bill and checked against the statement afterwards.
+ * Returns 'reused', 'manual', or { account, balance, seen } (seen = the phone already reported the money).
+ * Never throws.
+ */
+async function tryAutoDeposit({ client, payer, creatorId, image, amount, name, title }, deps = defaultDeps()) {
+  let done;
+  try {
+    const { finance } = deps;
+    const D = require('../utils/deposit-db.cjs');
+    const proof = await readTrusted({ payer, creatorId, image }, deps);
+    if (typeof proof === 'string') return proof;
+    // No await from here on.
+    const nowMs = deps.now();
+    if (isReused(finance, proof)) return 'reused';
+    const key = `img:${proof.hash.slice(0, 24)}`;
+    if (D.isUsed(key)) return 'reused';
+    if (!(amount > 0) || !proof.amounts.includes(amount)) return leave('not the amount of the order');
+    // The holder may have taken this transfer in already, from the bank card or by hand.
+    const twin = D.entriesOf(creatorId).some((e) => e.userId === String(payer.id) && Number(e.amount) === amount
+      && nowMs - e.at < DAY_MS && !(e.from || []).some((k) => k.startsWith('img:')));
+    if (twin) return leave('the same amount is in the deposit already');
+    const person = { userId: String(payer.id), name: D.nameFor(creatorId, payer.id, name || payer.username) };
+    const credit = require('./bca-notif.cjs').creditFor(finance, person, amount, nowMs);
+    const names = [...new Set([person.name, payer.username].filter(Boolean))];
+    const rec = {
+      id: crypto.randomBytes(6).toString('hex'), at: nowMs, auto: !credit, status: 'open', payerId: String(payer.id), payerName: payer.username,
+      names, amount, items: [], deposit: { key, title }, hashes: [proof.hash], refs: proof.refs,
+    };
+    const canon = new Set(names.map((n) => lower(deps.canonical(n))));
+    const blocked = finance._updateLedger((ledger) => {
+      if (paidByBank(ledger, amount, canon, nowMs, deps)) return true;
+      save(ledger, rec, nowMs);
+      return false;
+    });
+    if (blocked) return leave('the bank statement already settled this amount');
+    let r;
+    try { r = D.addEntry(creatorId, person, amount, nowMs, [key, credit?.id].filter(Boolean)); }
+    catch (e) { r = { error: e.message }; }
+    if (r.error) {
+      finance._updateLedger((ledger) => { delete ledger.proofs[rec.id]; });
+      return r.error === 'used' ? 'reused' : leave(`deposit not saved: ${r.error}`);
+    }
+    done = { account: r.account, balance: r.balance, seen: !!credit, rec };
+  } catch (e) {
+    console.error('[Proof settle] deposit failed, falling back to confirm:', e.message);
+    return 'manual';
+  }
+  console.log(`[Proof settle] ${done.rec.id}: deposit from a proof`);
+  try {
+    const owner = await client.users.fetch(creatorId);
+    const dm = {
+      content: `🤖 **Bayar duluan: ${rp(amount)} dari @${payer.username}**\nBuat **${title}**, udah masuk ke depositnya. Pas tagihannya jadi, langsung kepotong.\n\n${done.seen
+        ? 'Nominal di bukti cocok, dan uangnya udah keliatan masuk di notif bank.'
+        : 'Nominal di bukti cocok, tapi uangnya belum dicek ke bank. Bales `sync` besok biar Siggy cekin.'}`,
+      components: done.seen ? [] : [undoRow(done.rec.id, '↩️ Batalin depositnya')], allowedMentions: { parse: [] },
+    };
+    await owner.send({ ...dm, files: [image.url] }).catch(() => owner.send(dm));
+  } catch (e) { console.error('[Proof settle] owner DM failed:', e.message); }
+  return done;
 }
 
 function save(ledger, rec, nowMs) {
@@ -269,23 +348,23 @@ function reconcile(finance, nowMs = Date.now()) {
 }
 
 const notYetMessage = (rec) => ({
-  content: `⏳ **${rp(rec.amount)} dari @${rec.payerName} belum keliatan di mutasi.** Bisa jadi telat masuk. Bales \`sync\` lagi abis jam ${new Date(rec.at + GRACE_MS + 7 * 3600e3).toISOString().slice(11, 16).replace(':', '.')}, kalau tetep gak ada Siggy kasih tombol buat batalin lunasnya.`,
+  content: `⏳ **${rp(rec.amount)} dari @${rec.payerName} belum keliatan di mutasi.** Bisa jadi telat masuk. Bales \`sync\` lagi abis jam ${new Date(rec.at + GRACE_MS + 7 * 3600e3).toISOString().slice(11, 16).replace(':', '.')}, kalau tetep gak ada Siggy kasih tombol buat batalin ${rec.deposit ? 'depositnya' : 'lunasnya'}.`,
   allowedMentions: { parse: [] },
 });
 
 /** Settled on a screenshot, and no sync read the days around it once the money had to be there. */
 const uncheckedMessage = (rec) => ({
-  content: `❔ **${rp(rec.amount)} dari @${rec.payerName} belum kebukti masuk**\n${itemLines(rec.items)}\n\n` +
-    `Tagihannya udah lunas dari bukti tanggal ${wibDay(rec.at)}, tapi ${rec.looked ? 'pas di-sync uangnya belum keliatan, dan ' : ''}sekarang mutasi hari itu udah gak kebaca. Cek sendiri di myBCA, kalau uangnya gak ada pencet tombol ini.`,
-  components: [undoRow(rec.id)], allowedMentions: { parse: [] },
+  content: `❔ **${rp(rec.amount)} dari @${rec.payerName} belum kebukti masuk**\n${purpose(rec)}\n\n` +
+    `${rec.deposit ? 'Depositnya udah masuk' : 'Tagihannya udah lunas'} dari bukti tanggal ${wibDay(rec.at)}, tapi ${rec.looked ? 'pas di-sync uangnya belum keliatan, dan ' : ''}sekarang mutasi hari itu udah gak kebaca. Cek sendiri di myBCA, kalau uangnya gak ada pencet tombol ini.`,
+  components: [undoFor(rec)], allowedMentions: { parse: [] },
 });
 
 function missingMessage(rec) {
   const guess = rec.guesses.map((g) => `• ${g.party || 'tanpa nama'} (${g.day})`).join('\n');
-  const row = undoRow(rec.id);
+  const row = undoFor(rec);
   row.components.unshift(...rec.guesses.map((g, i) => button(`Itu dia: ${g.party || 'tanpa nama'}`, `ok|${rec.id}|${i}`, 3)));
   return {
-    content: `⚠️ **@${rec.payerName} udah lunas, tapi uangnya gak ketemu di mutasi: ${rp(rec.amount)}**\n${itemLines(rec.items)}\n\n` +
+    content: `⚠️ **@${rec.payerName} udah ${rec.deposit ? 'bayar duluan' : 'lunas'}, tapi uangnya gak ketemu di mutasi: ${rp(rec.amount)}**\n${purpose(rec)}\n\n` +
       (guess ? `Ada uang masuk senilai itu, tapi Siggy gak kenal pengirimnya:\n${guess}` : 'Gak ada uang masuk senilai itu di sekitar tanggal buktinya.'),
     components: [row], allowedMentions: { parse: [] },
   };
@@ -323,6 +402,7 @@ async function handleButton(interaction, deps = defaultDeps()) {
     return p;
   });
   if (!rec) return finish('Udah pernah dibalikin, atau datanya udah lewat 90 hari.');
+  if (rec.deposit) return undoDeposit(interaction, rec, finish, deps);
   const back = [];
   for (const it of rec.items) {
     const p = deps.getInvoice(it.invoiceId)?.participants?.[it.index];
@@ -338,4 +418,17 @@ async function handleButton(interaction, deps = defaultDeps()) {
   } catch (e) { console.log('[Proof settle] could not tell the payer:', e.message); }
 }
 
-module.exports = { tryAutoSettle, isReused, recordManual, reconcile, handleButton, freeCredits, PREFIX, GRACE_MS };
+/** The money never came: out of the deposit again, and whatever it already paid is open again. */
+async function undoDeposit(interaction, rec, finish, deps) {
+  const r = require('../utils/deposit-db.cjs').dropEntry(interaction.user.id, rec.deposit.key);
+  if (!r) return finish('⚠️ Depositnya udah gak ada. Cek `/deposit` ya.');
+  const bills = r.reopened.map((b) => `• ${b.title}: ${rp(b.amount)}`).join('\n');
+  await finish(`↩️ ${rp(rec.amount)} dikeluarin dari deposit, saldonya sekarang ${rp(r.balance)}.${bills ? `\nJadi belum lunas lagi:\n${bills}` : ''}`);
+  await redraw(interaction.client, r.reopened, deps);
+  try {
+    const payer = await interaction.client.users.fetch(rec.payerId);
+    await payer.send({ content: `⚠️ Bayaran duluan kamu **${rp(rec.amount)}** dibatalin sama @${interaction.user.username}, uangnya belum ketemu.${bills ? `\nTagihan ini jadi **belum lunas** lagi:\n${bills}` : ''}\n\nCek lagi transfernya, atau hubungi orangnya langsung.`, allowedMentions: { parse: [] } });
+  } catch (e) { console.log('[Proof settle] could not tell the payer:', e.message); }
+}
+
+module.exports = { tryAutoSettle, tryAutoDeposit, isReused, recordManual, reconcile, handleButton, freeCredits, PREFIX, GRACE_MS };

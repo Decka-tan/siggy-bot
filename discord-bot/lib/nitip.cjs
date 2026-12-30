@@ -6,7 +6,8 @@
  * data/food-menus.json  { "<Place>": { items: [{ name, price, category? }], options: [{ name, choices }] } }
  *
  * session: { id, guildId, channelId, messageId, creator: { id, username }, status, deadline, invoiceId,
- *            places: [{ name, off? }], orders: [{ key, userId, name, lines }], createdAt }
+ *            places: [{ name, off? }], orders: [{ key, userId, name, lines }], createdAt,
+ *            prepay?: { <userId>: { at, amount, paidAt? } } }   asked to pay before the bill, and paid
  *   status: open | closed | cancelled | billed
  *   A place that is dropped gets `off` instead of being removed: button ids point at its index, and
  *   turning it back on brings its orders back.
@@ -649,6 +650,43 @@ function sellerRecap(s) {
   }).filter((p) => p.qty);
 }
 
+// ---------- paying before the bill ----------
+const PREPAY_MS = 12 * 3600e3; // after this a picture in the DM is no longer taken as payment for the order
+const LIVE_MS = 24 * 3600e3;
+const isLive = (s, now) => (s.status === 'open' || s.status === 'closed') && now - s.createdAt < LIVE_MS;
+
+const askPrepay = (id, userId, amount, now = Date.now()) => updateSession(id, (s) => {
+  (s.prepay ||= {})[userId] = { ...(s.prepay[userId]?.paidAt ? { paidAt: s.prepay[userId].paidAt } : {}), at: now, amount };
+  return {};
+});
+/** The question is answered. `paidAt` keeps their money set aside for this order. */
+const markPrepaid = (id, userId, now = Date.now()) => updateSession(id, (s) => { (s.prepay ||= {})[userId] = { paidAt: now }; return {}; });
+
+/** The order this person last said they would pay up front: { session, amount }, or null. */
+function prepayClaim(userId, now = Date.now()) {
+  const open = Object.values(readDB().sessions)
+    .filter((s) => (s.status === 'open' || s.status === 'closed') && now - (s.prepay?.[userId]?.at || 0) < PREPAY_MS)
+    .sort((a, b) => b.prepay[userId].at - a.prepay[userId].at);
+  return open.length ? { session: open[0], amount: open[0].prepay[userId].amount } : null;
+}
+
+/**
+ * What each order still needs on top of the deposit its owner has with the opener. balances[i] belongs
+ * to orders[i]. Money set aside for another running nitip of the same opener (an older one, or one
+ * they paid up front) does not count twice. Returns [{ sum, due, unpriced }].
+ */
+function dues(s, orders, balances, now = Date.now()) {
+  const others = Object.values(readDB().sessions).filter((x) => x.id !== s.id && x.creator.id === s.creator.id && isLive(x, now));
+  return orders.map((o, i) => {
+    const reserved = !o.userId ? 0 : others
+      .filter((x) => x.createdAt < s.createdAt || x.prepay?.[o.userId]?.paidAt)
+      .reduce((t, x) => { const y = findOrder(x, o.key); return t + (y ? sum(linesOf(x, y)) : 0); }, 0);
+    const left = balances[i] > 0 ? Math.max(0, balances[i] - reserved) : balances[i];
+    const lines = linesOf(s, o);
+    return { sum: sum(lines), due: Math.max(0, sum(lines) - left), unpriced: unpriced(lines) };
+  });
+}
+
 // ---------- billing ----------
 /** One name per person for the bill form; two people with the same name get a number. */
 function billNames(s, nameOf = (o) => o.name) {
@@ -729,6 +767,7 @@ module.exports = {
   MAX_PLACES, SELECT_MAX, readDB, update, getSession, updateSession,
   readMenus, getMenu, placeNames, menuGroups, menuToText, textToMenu, saveMenu,
   cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
+  askPrepay, markPrepaid, prepayClaim, dues,
   createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
   liveCards, replaceCard, forgetCard, setPingCard,
   linesFromForm, addLines, removeLine, lineTag, editStart, editLine, hasHistory, lastOrder, regulars, choices, orderedItems, replacementFor, swapItems, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, setReminder, staleReminders, clearReminder, closeDue, sellerRecap,

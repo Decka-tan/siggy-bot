@@ -1110,7 +1110,14 @@ async function handlePaymentProofDM(message, client) {
     pendingClaims.delete(message.author.id);
     pending = null;
   }
-  if (!pending) return handleUnclaimedProofDM(message, client);
+  if (!pending) {
+    // They pressed "Bayar duluan" on a nitip card: the picture pays for that order.
+    const files = proofFiles(message);
+    if (message.attachments.size && files.length && await require('./prepay.cjs').fromProof(message, {
+      files, image: singleImage(message), hasBills: collectUnpaidBillsAllGuilds(message.author).length > 0, reusedReply: REUSED_REPLY,
+    })) return;
+    return handleUnclaimedProofDM(message, client);
+  }
 
   // Text alone isn't a proof. Forwarding it used to burn the claim on a
   // "bentar ya" and leave nothing for the screenshot that came after.
@@ -1536,6 +1543,8 @@ const paymentCommands = [
 ];
 
 module.exports = {
+  /** Forget a /bayar claim that is still waiting for its proof. */
+  dropClaim: (userId) => pendingClaims.delete(userId),
   handlePaymentSet,
   processPaymentSetModal,
   handleInvoiceLink,
