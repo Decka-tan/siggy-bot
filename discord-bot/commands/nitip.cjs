@@ -391,6 +391,21 @@ function soldOutModal(s, place) {
   return modal;
 }
 
+/** The place charges something else now: which items, and the new price. */
+function priceModal(s, place) {
+  const lines = N.people(s).flatMap((o) => o.lines.filter((l) => l.place === place.name));
+  const items = N.orderedItems(s, place.name).slice(0, N.SELECT_MAX).map((i) => {
+    const prices = [...new Set(lines.filter((l) => l.name.toLowerCase() === i.name.toLowerCase()).map((l) => (l.price == null ? 'harga nyusul' : N.short(l.price))))];
+    return { label: N.cut(i.name, 100), value: N.cut(i.name, 100), description: N.cut(`${prices.join(' / ')}: ${i.who.join(', ')}`, 100) };
+  });
+  if (items.length === 1) items[0].default = true;
+  return new ModalBuilder().setCustomId(id('price', s.id, place.index)).setTitle(N.cut(`Harga ${place.name}`, 45)).addLabelComponents(
+    label('Yang harganya berubah', 'Boleh lebih dari satu, asal harga barunya sama').setStringSelectMenuComponent(
+      new StringSelectMenuBuilder().setCustomId('items').setPlaceholder('Pilih menunya').setRequired(true).setMinValues(1).setMaxValues(items.length).addOptions(items)),
+    label('Harga barunya', 'Per porsi').setTextInputComponent(input('amount').setRequired(true).setMaxLength(20).setPlaceholder('17k')),
+  );
+}
+
 function menuModal(place) {
   const menu = place ? N.getMenu(place) : null;
   const body = input('body', TextInputStyle.Paragraph).setRequired(true).setMaxLength(4000)
@@ -445,19 +460,25 @@ function managePanel(s, note) {
   const all = N.people(s);
   const list = N.shoppingText(s);
   const missing = all.filter((o) => N.unpriced(o.lines));
+  const short = require('./prepay.cjs').shorts(s).slice(0, N.SELECT_MAX);
   const embed = new EmbedBuilder().setColor(COLOR[s.status])
     .setTitle(all.length ? `Belanjaan ${all.length} orang, ${N.rp(N.total(s))}` : 'Belum ada yang pesen')
     .setDescription(N.cut([
       note,
       list ? `\`\`\`\n${N.cut(list, 3000)}\n\`\`\`` : null,
       missing.length ? `Harganya belum ada: ${missing.map(who).join(', ')}` : null,
+      short.length ? N.cut(`⚠️ Udah bayar tapi kurang: ${short.map((p) => `**${md(p.name)}** ${N.rp(p.due)}`).join(', ')}`, 700) : null,
     ].filter(Boolean).join('\n\n') || 'Pesenan orang bakal kejumlah di sini, tinggal dibaca pas mesen.', 4000));
 
   const rows = [];
   if (all.length && s.status !== 'cancelled') {
     const tools = [button(id('recap', s.id), 'Copy recap', ButtonStyle.Secondary, '📋')];
-    if (s.status !== 'billed') tools.push(button(id('soldform', s.id), 'Ada yang habis', ButtonStyle.Secondary, '🚫'));
+    if (s.status !== 'billed') tools.push(button(id('soldform', s.id), 'Ada yang habis', ButtonStyle.Secondary, '🚫'), button(id('priceform', s.id), 'Harga berubah', ButtonStyle.Secondary, '🏷️'));
     rows.push(row(...tools));
+  }
+  if (short.length) {
+    rows.push(row(new StringSelectMenuBuilder().setCustomId(id('short', s.id)).setPlaceholder('Yang kurang: tagih atau talangin?')
+      .addOptions(short.map((p) => ({ label: N.cut(`${p.name}, kurang ${N.rp(p.due)}`, 100), value: p.key, description: N.cut(`Udah masuk ${N.rp(p.have)} dari ${N.rp(p.sum)}${p.asked ? ', udah ditagih' : ''}`, 100) })))));
   }
   if (s.status === 'billed') {
     embed.setFooter({ text: 'Udah jadi tagihan' });
@@ -475,6 +496,15 @@ function managePanel(s, note) {
     rows.push(row(button(id('setupform', s.id), 'Ganti tempat atau jam', ButtonStyle.Secondary), button(id('cancel', s.id), 'Batalin', ButtonStyle.Danger)));
   }
   return { content: '', embeds: [embed], components: rows, ephemeral: true };
+}
+
+/** One person who is short, and the two ways out. The amount is in the ids, so an old panel can't act on a new one. */
+function shortPanel(s, p) {
+  const embed = new EmbedBuilder().setColor(YELLOW).setTitle(N.cut(`${p.name} kurang ${N.rp(p.due)}`, 256))
+    .setDescription(`Pesenannya ${N.rp(p.sum)}, yang udah masuk ${N.rp(p.have)}.${p.row != null ? '\nKurangnya udah ditagih di tagihannya.' : p.asked ? '\nUdah ditagih lewat DM.' : ''}`);
+  const buttons = [button(id('shortgift', s.id, p.key, p.due), `Gw talangin ${N.rp(p.due)}`, ButtonStyle.Secondary)];
+  if (p.row == null) buttons.unshift(button(id('shortask', s.id, p.key, p.due), p.asked ? 'Tagih lagi' : `Tagih ${N.rp(p.due)}`, ButtonStyle.Primary));
+  return { content: '', embeds: [embed], components: [row(...buttons, button(id('manage', s.id), 'Balik', ButtonStyle.Secondary))], ephemeral: true };
 }
 
 /**
@@ -562,6 +592,24 @@ function submitSoldOut(interaction, s, [index]) {
   return Promise.resolve(show(interaction, managePanel(r.session, note))).then(() => refreshCard(interaction.client, s.id));
 }
 
+/** What a price change did, for the opener. */
+const priceNote = (r, what) => `${what} buat ${N.cut(r.changed.map(who).join(', '), 1000)}.\nTotal ${N.rp(r.before)} jadi ${N.rp(r.after)}.`;
+
+function submitPrice(interaction, s, [index]) {
+  const place = s.places[Number(index)];
+  const names = values(interaction, 'items');
+  const price = require('../utils/amount-parse.cjs').parseAmount(interaction.fields.getTextInputValue('amount'));
+  if (!price || price < N.MIN_PRICE) return refuse(interaction, 'Harganya gak kebaca, belum ada yang berubah. Contoh: 17k');
+  const r = N.setPrice(s.id, interaction.user.id, { place: place.name, names, price });
+  if (r.error) return refuse(interaction, r.error);
+  // The next order has to start from the new price, or this happens again tomorrow.
+  const old = (N.getMenu(place.name)?.items || []).filter((i) => i.price !== price && names.some((n) => n.toLowerCase() === i.name.toLowerCase()));
+  const menu = !old.length ? '' : mayEditMenu(interaction) ? (N.setMenuPrice(place.name, names, price), '\nHarga di menunya ikut diganti.')
+    : '\n⚠️ Menunya masih harga lama, minta admin server ganti lewat `/nitip-menu`.';
+  return Promise.resolve(show(interaction, managePanel(r.session, priceNote(r, `**${md(r.items.join(', '))}** jadi ${N.short(price)}`) + menu)))
+    .then(() => refreshCard(interaction.client, s.id));
+}
+
 function deadlineFrom(interaction) {
   const raw = (interaction.fields.getTextInputValue('deadline') || '').trim();
   const at = raw ? N.parseDeadline(raw) : null;
@@ -580,7 +628,7 @@ function handleNitipMenu(interaction) {
       .addOptions(names.map((n) => ({ label: N.cut(n, 100), value: N.cut(n, 100), description: `${menus[n].items.length} menu` })))));
   }
   rows.push(row(button(id('menunew'), 'Tempat baru', ButtonStyle.Success)));
-  return interaction.reply({ embeds: [new EmbedBuilder().setColor(YELLOW).setTitle('Menu tempat makan').setDescription('Harga yang diubah kepake buat pesenan berikutnya. Yang udah kepesen gak ikut berubah.')], components: rows, ephemeral: true });
+  return interaction.reply({ embeds: [new EmbedBuilder().setColor(YELLOW).setTitle('Menu tempat makan').setDescription('Harga yang diubah kepake buat pesenan berikutnya. Kalau nitip lo ada yang lagi jalan, abis disimpen bisa disamain sekalian.')], components: rows, ephemeral: true });
 }
 // Prices here end up on people's bills.
 const mayEditMenu = (interaction) => !!interaction.memberPermissions?.has('ManageGuild');
@@ -674,9 +722,24 @@ function submitMenu(interaction) {
   const name = N.placeNames().find((n) => n.toLowerCase() === raw.toLowerCase()) || raw;
   const { menu, error } = N.textToMenu(interaction.fields.getTextInputValue('body'));
   if (error) return refuse(interaction, `${error}\n\nMenunya belum kesimpen.`);
+  const old = N.getMenu(name);
   N.saveMenu(name, menu);
   const extra = menu.options.length ? `, pilihan: ${menu.options.map((o) => md(o.name)).join(', ')}` : '';
-  return show(interaction, { content: `Menu **${md(name)}** kesimpen: ${menu.items.length} menu${extra}.`, embeds: [], components: [], ephemeral: true });
+  const saved = `Menu **${md(name)}** kesimpen: ${menu.items.length} menu${extra}.`;
+  // Orders that are in already keep the price they were made at, unless the opener says so here.
+  const behind = N.behindMenu(interaction.user.id, name, old).slice(0, 4);
+  const notes = behind.map(({ moved, gone }) => [
+    moved.length ? `Beda harga: ${moved.map((m) => `${md(m.name)} ${m.from == null ? '?' : N.short(m.from)} → ${N.short(m.to)}`).join(', ')}` : null,
+    gone.length ? `Gak ada di menu baru: ${gone.map(md).join(', ')}` : null,
+  ].filter(Boolean).join('\n'));
+  return show(interaction, {
+    content: N.cut([saved, behind.length ? '⚠️ **Pesenan di nitip lo yang lagi jalan masih harga lama.**' : null, ...notes].filter(Boolean).join('\n\n'), 2000),
+    embeds: [], ephemeral: true,
+    components: behind.map(({ session, index, moved, gone }) => row(
+      ...(moved.length ? [button(id('samain', session.id, index), `Samain harga nitip jam ${N.wibTime(session.createdAt)}`, ButtonStyle.Primary)] : []),
+      ...(gone.length ? [button(id('priceform', session.id, index), 'Ubah harga yang gak ada di menu', ButtonStyle.Secondary)] : []),
+    )),
+  });
 }
 
 /** Every button, select and form whose custom id starts with ntp|. */
@@ -789,6 +852,40 @@ async function handleNitipInteraction(interaction) {
       });
     }
     case 'sold': return submitSoldOut(interaction, s, args);
+    case 'priceform': {
+      const places = N.activePlaces(s).filter((p) => N.orderedItems(s, p.name).length);
+      const no = N.mayEdit(s, me, me);
+      if (no || !places.length) return refuse(interaction, no || 'Belum ada yang pesen.');
+      const place = args[0] ? places.find((p) => p.index === Number(args[0])) : places.length === 1 && places[0];
+      if (place) return interaction.showModal(priceModal(s, place));
+      return show(interaction, {
+        content: '', ephemeral: true, embeds: [new EmbedBuilder().setColor(YELLOW).setTitle('Harga di mana yang berubah?')],
+        components: [row(...places.map((p) => button(id('priceform', s.id, p.index), N.cut(p.name, 80), ButtonStyle.Secondary)))],
+      });
+    }
+    case 'price': return submitPrice(interaction, s, args);
+    case 'samain': {
+      const place = s.places[Number(args[0])];
+      const r = N.followMenu(sid, me, place?.name);
+      if (r.error) return refuse(interaction, r.error);
+      await show(interaction, managePanel(r.session, priceNote(r, `**${md(r.items.join(', '))}** ikut harga menu`)));
+      return refreshCard(client, sid);
+    }
+    case 'short': case 'shortask': case 'shortgift': {
+      const [key, amount] = interaction.values || args;
+      const prepay = require('./prepay.cjs');
+      const p = prepay.shorts(s).find((x) => x.key === key && (action === 'short' || x.due === Number(amount)));
+      if (!p) return refuse(interaction, 'Yang ini udah beres atau jumlahnya udah berubah. Buka **Atur** lagi.');
+      if (action === 'short') return show(interaction, shortPanel(s, p));
+      const gift = action === 'shortgift';
+      // The DM can take longer than Discord waits, and a second click must not land on the same button.
+      await interaction.update({ embeds: [new EmbedBuilder().setColor(YELLOW).setTitle(gift ? 'Lagi dicatet…' : 'Lagi dikirim…')], components: [] });
+      const why = await (gift ? prepay.coverRest : prepay.askRest)(client, s, p);
+      const { ephemeral, ...panel } = managePanel(N.getSession(sid), why ? `⚠️ ${why}` : gift
+        ? `✅ Kurangnya ${md(p.name)} ${N.rp(p.due)} lo talangin.` : `✅ ${md(p.name)} udah di-DM buat transfer ${N.rp(p.due)}.`);
+      await interaction.editReply({ ...panel, allowedMentions: { parse: [] } });
+      return gift ? refreshCard(client, sid) : undefined;
+    }
     case 'people': return show(interaction, peoplePanel(s));
     case 'pick': case 'pickhad': case 'pickpast': {
       let key = interaction.values[0];

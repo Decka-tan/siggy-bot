@@ -214,18 +214,27 @@ function editParticipant(invoiceId, index, { username, amount }) {
 
   const before = { username: p.username, amount: p.amount };
   let depositReturned = false;
+  // A row split over a deposit (utils/deposit-db.cjs) is one order: both halves go to the new person.
+  const rows = invoice.participants.map((x, i) => i).filter((i) => i === index || invoice.participants[i].partOf === index || p.partOf === i);
   if (name.toLowerCase() !== String(p.username || '').toLowerCase().trim()) {
     // Someone else's bill now: the first person's deposit must not pay for it.
-    if (p.deposit) { p.paid = false; delete p.deposit; depositReturned = true; }
-    p.username = name;
-    p.userId = resolveUserIdFromName(name) || `unknown_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 5)}`;
+    const userId = resolveUserIdFromName(name) || `unknown_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 5)}`;
+    for (const x of rows.map((i) => invoice.participants[i])) {
+      if (x.deposit) { x.paid = false; delete x.deposit; depositReturned = true; }
+      delete x.fromDeposit;
+      x.username = name;
+      x.userId = userId;
+    }
   }
   p.amount = value;
   invoice.totalAmount = invoice.participants.reduce((sum, x) => sum + (Number(x.amount) || 0), 0);
 
   writeDB(db);
-  return { success: true, before, after: { username: p.username, amount: p.amount }, depositReturned, invoice };
+  return { success: true, before, after: { username: p.username, amount: p.amount }, depositReturned, rows, invoice };
 }
+
+/** People on a bill. A row split over a deposit is still one person's. */
+const headcount = (invoice) => (invoice.participants || []).filter((p) => p.partOf == null).length;
 
 /**
  * Get a single invoice
@@ -679,6 +688,7 @@ function calculateTotalOwed(creatorId, guildId) {
 }
 
 module.exports = {
+  headcount,
   // Mutating: read-modify-write must be serialised across bot + web.
   createInvoice: locked(createInvoice),
   addParticipants: locked(addParticipants),

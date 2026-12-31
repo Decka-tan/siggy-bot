@@ -30,7 +30,7 @@ function homePanel(user, note = '') {
     note,
     `**Titipan orang di lo**\n${held.length ? held.map((a) => `${md(a.name)} · sisa **${rp(a.balance)}**`).join('\n') : 'Belum ada.'}`,
     mine.length ? `**Titipan lo di orang**\n${mine.map((a) => `<@${a.ownerId}> · sisa **${rp(a.balance)}**`).join('\n')}` : '',
-    '-# Tiap lo bikin tagihan, yang punya saldo cukup langsung kepotong dan lunas.',
+    '-# Tiap lo bikin tagihan, saldonya langsung kepotong. Kalau kurang, yang ketagih cuma sisanya.',
   ].filter(Boolean).join('\n\n'), 4000));
   const rows = [];
   if (held.length) {
@@ -44,7 +44,7 @@ function homePanel(user, note = '') {
 function accountPanel(user, accountId, note = '') {
   const v = D.view(user.id, accountId);
   if (!v) return homePanel(user, 'Depositnya udah gak ada.');
-  const lines = v.history.slice(0, HISTORY).map((h) => `${day(h.at)} · ${h.amount > 0 ? '+' : ''}${rp(h.amount)} · ${h.title ? md(h.title) : h.amount > 0 ? 'deposit masuk' : 'diambil'}`);
+  const lines = v.history.slice(0, HISTORY).map((h) => `${day(h.at)} · ${h.amount > 0 ? '+' : ''}${rp(h.amount)} · ${h.title ? md(h.title) : h.gift ? 'lo talangin' : h.amount > 0 ? 'deposit masuk' : 'diambil'}`);
   const more = v.history.length - lines.length;
   const embed = new EmbedBuilder().setTitle(cut(`💰 Deposit ${v.account.name}`, 256)).setDescription(cut([
     note,
@@ -188,6 +188,7 @@ async function handleDepositInteraction(interaction) {
 /** What happened to a new bill's rows, for the person who made it. */
 const depositLines = (results) => (results || []).map((r) => (r.paid
   ? `\n💰 ${md(r.username)} kepotong ${rp(r.amount)} dari deposit, sisa ${rp(r.balance)}.`
+  : r.split ? `\n💰 ${md(r.username)} kepotong ${rp(r.covered)} dari deposit, kurangnya **${rp(r.amount)}** ketagih.`
   : `\n💰 Deposit ${md(r.username)} tinggal ${rp(r.balance)}, gak cukup buat ${rp(r.amount)}. Belum kepotong.`)).join('');
 
 module.exports = {

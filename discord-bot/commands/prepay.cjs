@@ -5,6 +5,10 @@
  *
  * On the BCA owner's nitips a proof that fits counts at once (lib/proof-settle.cjs tryAutoDeposit).
  * Anything else goes to the opener, who takes it in or refuses (commands/deposit-offers.cjs).
+ *
+ * COMING UP SHORT. The price can go up after someone paid. The opener then sees who is short and by
+ * how much in Atur, and decides per person: ask for the rest, or cover it. A bill made before that
+ * is settled takes what is there and asks for the rest (utils/deposit-db.cjs).
  */
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } = require('discord.js');
 const N = require('../lib/nitip.cjs');
@@ -26,6 +30,13 @@ function coveredKeys(s) {
   } catch (e) { console.error('[Prepay] could not read the deposits:', e.message); return new Set(); }
 }
 
+/** Where the money goes, as text, or null when the opener has no account on file. */
+function accountOf(s) {
+  const info = require('../utils/payment-db.cjs').getCreatorPaymentInfo(s.creator.id, s.creator.username);
+  if (!info?.number) return null;
+  return `🏦 ${md(info.bank || 'Rekening')} \`${String(info.number).replace(/`/g, '')}\`${info.name ? `\n👤 ${md(info.name)}` : ''}`;
+}
+
 /** The button on the card. */
 async function start(interaction, s) {
   const me = interaction.user;
@@ -40,10 +51,9 @@ async function start(interaction, s) {
   if (!due) return refuse(`✅ Pesenan lo **${N.rp(sum)}** udah ketutup deposit. Pas tagihannya jadi, langsung lunas.`);
 
   await interaction.deferReply({ ephemeral: true }); // the DM below may take longer than Discord waits
-  const holder = md(s.creator.username);
-  const info = require('../utils/payment-db.cjs').getCreatorPaymentInfo(s.creator.id, s.creator.username);
-  if (!info?.number) return interaction.editReply({ content: `<@${s.creator.id}> belum ngisi rekeningnya di Siggy. Tanya langsung ke orangnya ya.`, allowedMentions: { parse: [] } });
-  const where = `**${N.rp(due)}** ke ${holder}\n🏦 ${md(info.bank || 'Rekening')} \`${String(info.number).replace(/`/g, '')}\`${info.name ? `\n👤 ${md(info.name)}` : ''}`;
+  const account = accountOf(s);
+  if (!account) return interaction.editReply({ content: `<@${s.creator.id}> belum ngisi rekeningnya di Siggy. Tanya langsung ke orangnya ya.`, allowedMentions: { parse: [] } });
+  const where = `**${N.rp(due)}** ke ${md(s.creator.username)}\n${account}`;
   const rest = due < sum ? `\n-# Pesenannya ${N.rp(sum)}, sisanya dari deposit.` : due > sum ? `\n-# Termasuk kekurangan deposit ${N.rp(due - sum)}.` : '';
 
   let dm;
@@ -63,6 +73,65 @@ async function start(interaction, s) {
     components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Kirim bukti di DM').setEmoji('📸').setURL(`https://discord.com/channels/@me/${dm.channelId}/${dm.id}`))],
     allowedMentions: { parse: [] },
   });
+}
+
+/**
+ * Who has money in, but not enough: [{ key, name, userId, sum, have, due, asked, row? }].
+ * Before the bill from the orders; after it from the rows that were split (row = its index).
+ */
+function shorts(s) {
+  try {
+    if (s.status === 'billed') {
+      const rows = require('../utils/invoice-db.cjs').getInvoice(s.invoiceId)?.participants || [];
+      return rows.map((p, row) => ({ p, row })).filter(({ p }) => !p.paid && p.fromDeposit)
+        .map(({ p, row }) => ({ key: `row${row}`, row, name: p.username, userId: p.userId, sum: p.amount + p.fromDeposit, have: p.fromDeposit, due: p.amount, asked: true }));
+    }
+    if (s.status === 'cancelled') return [];
+    const orders = N.people(s).filter((o) => o.userId !== s.creator.id);
+    const due = duesOf(s, orders);
+    return orders.map((o, i) => ({ key: o.key, name: o.name, userId: o.userId, ...due[i] }))
+      .filter((o) => !o.unpriced && o.due > 0 && o.due < o.sum)
+      .map((o) => ({ ...o, have: o.sum - o.due, asked: !!s.prepay?.[o.userId]?.at && s.prepay[o.userId].amount === o.due }));
+  } catch (e) { console.error('[Prepay] could not work out who is short:', e.message); return []; }
+}
+
+/** Ask one person for the rest, in their DM. Returns null when it was sent, else why not. */
+async function askRest(client, s, short) {
+  const account = accountOf(s);
+  if (!account) return 'Rekening lo belum ada di Siggy. Isi dulu lewat `/payment-set`.';
+  if (!D.isId(short.userId)) return `**${md(short.name)}** gak punya Discord di Siggy, jadi tagih langsung ke orangnya ya.`;
+  const places = [...new Set(N.linesOf(s, N.findOrder(s, short.key)).map((l) => l.place))].join(' + ');
+  try {
+    const user = await client.users.fetch(short.userId);
+    await user.send({
+      content: `💸 **Kurang ${N.rp(short.due)}: ${md(places)}**\n\nHarga pesenan kamu sekarang ${N.rp(short.sum)}, yang udah masuk ${N.rp(short.have)}.\n\n`
+        + `Transfer **${N.rp(short.due)}** ke ${md(s.creator.username)}\n${account}\n\n📸 Abis itu kirim **screenshot buktinya di sini**.`,
+      allowedMentions: { parse: [] },
+    });
+  } catch (e) {
+    console.log(`[Prepay] asking ${short.name} for the rest failed: ${e.message}`);
+    return `DM ke **${md(short.name)}** gak nyampe, jadi tagih langsung ke orangnya ya.`;
+  }
+  N.askPrepay(s.id, short.userId, short.due);
+  require('./payment.cjs').dropClaim(short.userId);
+  return null;
+}
+
+/** The opener covers the rest. Returns null when it is saved, else why not. */
+async function coverRest(client, s, short) {
+  if (short.row == null) {
+    const r = D.addEntry(s.creator.id, { userId: short.userId, name: short.name }, short.due, Date.now(), [], { gift: true });
+    return r.error ? 'Gagal kesimpen, belum ada yang berubah. Coba lagi.' : null;
+  }
+  if (!D.coverRest(s.creator.id, s.invoiceId, short.row, short.due)) return 'Yang ini udah lunas atau udah berubah.';
+  await require('./invoice-simple.cjs').redrawInvoice(client, s.invoiceId);
+  if (D.isId(short.userId)) {
+    // They were just asked for it.
+    await client.users.fetch(short.userId)
+      .then((u) => u.send({ content: `✅ Kurangnya ${N.rp(short.due)} di **${md(titleOf(s))}** ditalangin ${md(s.creator.username)}. Kamu udah lunas, gak perlu transfer lagi.`, allowedMentions: { parse: [] } }))
+      .catch((e) => console.log(`[Prepay] DM to ${short.name} failed: ${e.message}`));
+  }
+  return null;
 }
 
 /**
@@ -136,4 +205,4 @@ async function fromProof(message, { files, image, hasBills, reusedReply }) {
   return true;
 }
 
-module.exports = { start, fromProof, arrived, settleLate, coveredKeys };
+module.exports = { start, fromProof, arrived, settleLate, coveredKeys, shorts, askRest, coverRest };

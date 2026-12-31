@@ -243,3 +243,111 @@ test('a proof that lands while the bill is being made still pays it', async () =
   assert.equal(db.getInvoice(invoice.id).participants[0].paid, true);
   assert.match(to(BUDI).at(-1).content, /langsung lunas/);
 });
+
+// ---------- the price goes up after people paid ----------
+const pick = (who, sid, value) => clickWith(who, `ntp|short|${sid}`, [value]);
+async function clickWith(who, customId, values) {
+  const out = {};
+  await nitip.handleNitipInteraction({ customId, values, user: { ...user(who.id), username: who.username }, client, guild, guildId: '1', message: {}, reply: async (p) => { json(p.components); out.reply = p; } });
+  return out;
+}
+async function paid15(opener = BANK) {
+  const sid = round(opener);
+  await click(BUDI, `ntp|prepay|${sid}`);
+  await proof(receipt(15000));
+  return sid;
+}
+const newPrice = (who, sid, amount, items = ['Paha'], admin = true) => {
+  const out = {};
+  const fields = { items, amount };
+  return nitip.handleNitipInteraction({
+    customId: `ntp|price|${sid}|0`, user: { ...user(who.id), username: who.username }, client, guild, guildId: '1', message: {}, memberPermissions: { has: () => admin },
+    fields: { fields: new Map(Object.entries(fields)), getTextInputValue: (k) => fields[k] ?? '', getStringSelectValues: (k) => fields[k] || [] },
+    reply: async (p) => { json(p.components); json(p.embeds); out.reply = p; },
+  }).then(() => out);
+};
+
+test('price up after paying: the opener asks for the rest, and only that is paid', async () => {
+  const sid = await paid15();
+  const form = await click(BANK, `ntp|priceform|${sid}`);
+  assert.match(JSON.stringify(form.modal), /Paha[^]*15k: budi/);
+  const r = await newPrice(BANK, sid, '17k');
+  assert.match(flat(r.reply), /\*\*Paha\*\* jadi 17k[^]*Total Rp 15\.000 jadi Rp 17\.000[^]*menunya ikut diganti[^]*\*\*budi\*\* Rp 2\.000/);
+  assert.equal(N.getMenu('Ayam').items[0].price, 17000);
+  assert.doesNotMatch(card(sid), /✅/);
+  const panel = (await pick(BANK, sid, BUDI.id)).reply;
+  const ask = press(panel, 'Tagih Rp 2.000').custom_id;
+  assert.ok(ask.length <= 100);
+  const before = to(BUDI).length;
+  assert.match(flat((await click(BANK, ask)).edit), /budi udah di-DM buat transfer Rp 2\.000/);
+  assert.equal(to(BUDI).length, before + 1);
+  assert.match(to(BUDI).at(-1).content, /Kurang Rp 2\.000: Ayam[^]*sekarang Rp 17\.000, yang udah masuk Rp 15\.000[^]*0001112223/);
+  await proof(receipt(2000));
+  assert.match(card(sid), /17k\*\* ✅/);
+  assert.match((await click(BANK, ask)).reply.content, /udah beres/);
+  assert.equal((await makeBill(sid, BANK, 17000)).paid, true);
+});
+
+test('price up after paying: the opener covers it, once', async () => {
+  const sid = await paid15();
+  await newPrice(BANK, sid, '17k');
+  const gift = press((await pick(BANK, sid, BUDI.id)).reply, 'talangin').custom_id;
+  assert.match((await click(BUDI, gift)).reply.content, /cuma buat/);
+  assert.match(flat((await click(BANK, gift)).edit), /Rp 2\.000 lo talangin/);
+  assert.match((await click(BANK, gift)).reply.content, /udah beres/);
+  assert.match(card(sid), /✅/);
+  assert.equal(balance(BANK), 17000);
+  assert.equal((await makeBill(sid, BANK, 17000)).paid, true);
+  assert.equal(balance(BANK), 0);
+});
+
+test('billed before it was settled: the bill asks for the rest, a proof or the opener closes it', async () => {
+  for (const cover of [false, true]) {
+    sent = [];
+    const sid = await paid15();
+    const row = await makeBill(sid, BANK, 17000); // the new price was only typed in the bill form
+    assert.deepEqual([row.amount, row.paid], [2000, false]);
+    assert.match(to(BUDI).at(-1).content, /Tinggal bayar: \*\*Rp 2\.000/);
+    if (cover) {
+      const panel = (await pick(BANK, sid, 'row0')).reply;
+      assert.equal(press(panel, 'Tagih'), undefined);
+      await click(BANK, press(panel, 'talangin').custom_id);
+      assert.match(to(BUDI).at(-1).content, /ditalangin owner[^]*gak perlu transfer/);
+    } else await proof(receipt(2000));
+    assert.ok(db.getInvoice(N.getSession(sid).invoiceId).participants.every((p) => p.paid));
+    assert.equal(balance(BANK), 0);
+    assert.doesNotMatch(flat((await click(BANK, `ntp|manage|${sid}`)).reply), /kurang/);
+  }
+});
+
+test('saving a menu offers to bring the running order along; names that are gone go through the form', async () => {
+  const sid = await paid15();
+  N.addLines(sid, CITRA.id, { key: CITRA.id, userId: CITRA.id, name: 'citra' }, N.linesFromForm({ place: 'Ayam', picked: ['Dada'] }));
+  const save = async (who, body) => { const out = {}; const f = { name: 'Ayam', body }; await nitip.handleNitipInteraction({ customId: 'ntp|menusave', user: { id: who.id }, memberPermissions: { has: () => true }, message: {}, fields: { getTextInputValue: (k) => f[k] }, reply: async (p) => { json(p.components); out.reply = p; } }); return out.reply; };
+  const r = await save(BANK, 'Paha 17k\nNasi Dada 18k');
+  assert.match(r.content, /masih harga lama[^]*Paha 15k → 17k[^]*Gak ada di menu baru: Dada/);
+  assert.equal(N.findOrder(N.getSession(sid), BUDI.id).lines[0].price, 15000); // nothing moves by itself
+  assert.match(press(r, 'Ubah harga').custom_id, /priceform/);
+  const done = await click(BANK, press(r, 'Samain').custom_id);
+  assert.match(flat(done.reply), /ikut harga menu[^]*budi\*\* Rp 2\.000/);
+  assert.equal(N.findOrder(N.getSession(sid), CITRA.id).lines[0].price, 16000);
+  assert.equal((await save(BANK, 'Paha 17k\nNasi Dada 18k')).components.length, 0);
+  assert.equal((await save(CITRA, 'Paha 19k')).components.length, 0); // not their nitip
+});
+
+test('price form: refusals change nothing; without rights the menu stays', async () => {
+  const sid = await paid15();
+  assert.match((await newPrice(BANK, sid, 'mahal')).reply.content, /gak kebaca/);
+  assert.match((await newPrice(BANK, sid, '15k')).reply.content, /udah segitu/);
+  assert.match((await newPrice(BUDI, sid, '1k')).reply.content, /cuma buat/);
+  assert.match(flat((await newPrice(BANK, sid, '17k', ['Paha'], false)).reply), /masih harga lama/);
+  assert.equal(N.getMenu('Ayam').items[0].price, 15000);
+  const guest = round(BANK, null);
+  N.updateSession(guest, (s) => { s.orders.push({ key: 'g1', userId: null, name: 'Pak Joko', lines: [{ place: 'Ayam', name: 'Dada', price: 16000, qty: 1, opts: [], note: '' }] }); return {}; });
+  D.addEntry(BANK.id, { userId: null, name: 'Pak Joko' }, 15000);
+  const panel = (await pick(BANK, guest, 'g1')).reply;
+  assert.match(flat((await click(BANK, press(panel, 'Tagih').custom_id)).edit), /tagih langsung ke orangnya/);
+  closedDM = BUDI.id;
+  assert.match(flat((await click(BANK, press((await pick(BANK, sid, BUDI.id)).reply, 'Tagih').custom_id)).edit), /gak nyampe/);
+  assert.equal(N.prepayClaim(BUDI.id), null);
+});

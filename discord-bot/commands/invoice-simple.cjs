@@ -15,6 +15,7 @@ const {
   addNameAlias,
   markMultiplePaid,
   deleteInvoice,
+  headcount,
 } = require('../utils/invoice-db.cjs');
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, StringSelectMenuBuilder, StringSelectMenuOptionBuilder, AttachmentBuilder } = require('discord.js');
 const path = require('path');
@@ -296,7 +297,7 @@ async function createAndPostInvoice({ guild, channelId, creator, title, date, pa
     rewards = require('../utils/gif-collection.cjs').applyLunchRewards(invoice);
   } catch (e) { console.error(`[Invoice] GIF reward on ${id} failed:`, e.message); }
   deposits = payFromDeposits(invoice);
-  if (rewards.length || deposits.some((d) => d.paid)) {
+  if (rewards.length || deposits.some((d) => d.paid || d.split)) {
     try { await channel.messages.edit(invoice.messageId, { embeds: [renderInvoiceEmbed(invoice)] }); }
     catch (e) { console.error(`[Invoice] card of ${id} not updated:`, e.message); }
   }
@@ -307,13 +308,13 @@ async function createAndPostInvoice({ guild, channelId, creator, title, date, pa
 
 /**
  * Pay a bill's open rows from deposits its creator holds (utils/deposit-db.cjs), after the free
- * lunches so those are not charged. Updates `invoice` too. Never throws: without it the row just
+ * lunches so those are not charged. One that is too small pays its part. Updates `invoice` too. Never throws: without it the row just
  * stays unpaid.
  */
 function payFromDeposits(invoice, indexes = null) {
   try {
-    const results = require('../utils/deposit-db.cjs').applyDeposits(invoice.id, indexes);
-    if (results.some((r) => r.paid)) invoice.participants = getInvoice(invoice.id).participants;
+    const results = require('../utils/deposit-db.cjs').applyDeposits(invoice.id, indexes, { split: true });
+    if (results.some((r) => r.paid || r.split)) invoice.participants = getInvoice(invoice.id).participants;
     return results;
   } catch (e) {
     console.error(`[Invoice] deposit on ${invoice.id} failed:`, e.message);
@@ -422,6 +423,7 @@ async function sendInvoiceNotifications(invoice, guild, deposits = []) {
   const { noticeText } = require('../utils/invoice-dm.cjs');
   const notices = [];
   for (const [index, participant] of invoice.participants.entries()) {
+    if (participant.partOf != null) continue; // the DM about the other half says it all
     if (participant.userId && participant.userId.startsWith && !participant.userId.startsWith('unknown_')) {
       try {
         const user = await guild.client.users.fetch(participant.userId);
@@ -579,7 +581,7 @@ function renderInvoiceEmbed(invoice) {
     .setColor(unpaidTotal > 0 ? 0xf39c12 : 0x27ae60)
     .setTitle(safeInvoiceTitle(`🧾 ${invoice.title || 'Untitled'}`))
     .setDescription(safeEmbedDescription(
-      `📅 ${formatInvoiceDate(invoice.date)}  ·  👤 ${creator}  ·  👥 ${participants.length} orang\n\n${list}`
+      `📅 ${formatInvoiceDate(invoice.date)}  ·  👤 ${creator}  ·  👥 ${headcount(invoice)} orang\n\n${list}`
     ))
     .addFields({
       name: unpaid.length ? `Sisa ${rp(unpaidTotal)} · ${unpaid.length} belum bayar` : '🎉 Lunas semua',
@@ -681,7 +683,15 @@ function renderInvoiceRecapEmbed(invoices, creatorId) {
  * Build component for marking participants as paid
  * Uses a select menu for choosing who paid with pagination support
  */
-function buildMarkPaidComponent(invoiceId, unpaidParticipants, page = 0) {
+function buildMarkPaidComponent(invoiceId, unpaidRows, page = 0) {
+  // Marking goes by person, so someone with two open rows is one option: Discord refuses the same value twice.
+  const byPerson = new Map();
+  for (const p of unpaidRows) {
+    const had = p.userId && byPerson.get(p.userId);
+    if (had) had.amount += Number(p.amount) || 0;
+    else byPerson.set(p.userId || p, { ...p, amount: Number(p.amount) || 0 });
+  }
+  const unpaidParticipants = [...byPerson.values()];
   const pageSize = 20;
   const totalPages = Math.ceil(unpaidParticipants.length / pageSize);
   const start = page * pageSize;
@@ -1299,7 +1309,7 @@ async function handleInvoiceEditSubmit(interaction) {
   const result = editParticipant(invoiceId, index, { username: name, amount });
   if (!result.success) return interaction.editReply({ content: `❌ ${result.error}` });
   // The bill moved to another person, who may have a deposit of their own.
-  const deposits = result.depositReturned ? payFromDeposits(result.invoice, [index]) : [];
+  const deposits = result.depositReturned ? payFromDeposits(result.invoice, result.rows) : [];
 
   const updated = getInvoice(invoiceId);
   if (updated.messageId && updated.channelId) {

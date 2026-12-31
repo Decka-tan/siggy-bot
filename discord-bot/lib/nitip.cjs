@@ -454,6 +454,73 @@ function swapItems(id, actorId, { place, gone, to, keys = [] }) {
   });
 }
 
+/**
+ * The place charges something else than when people ordered. priceOf(line) gives the new price, or
+ * null to leave the line alone. Returns { changed: [orders], items: [names], before, after }.
+ */
+function reprice(id, actorId, place, priceOf) {
+  return updateSession(id, (s, db) => {
+    if (actorId !== s.creator.id) return { error: 'Cuma yang buka nitip yang bisa.' };
+    const no = mayEdit(s, actorId, actorId);
+    if (no) return { error: no };
+    const before = total(s);
+    const changed = [];
+    const items = new Set();
+    for (const o of s.orders) {
+      const hits = o.lines.filter((l) => l.place === place).map((l) => ({ l, price: priceOf(l) })).filter(({ l, price }) => price != null && price !== l.price);
+      if (!hits.length) continue;
+      for (const { l, price } of hits) { l.price = price; items.add(l.name); }
+      remember(db, s, o);
+      changed.push(o);
+    }
+    if (!changed.length) return { error: 'Harganya udah segitu, gak ada yang berubah.' };
+    return { changed, items: [...items], before, after: total(s) };
+  });
+}
+/** The chosen items at one new price. */
+function setPrice(id, actorId, { place, names, price }) {
+  const want = names.map((n) => n.toLowerCase());
+  return reprice(id, actorId, place, (l) => (want.includes(l.name.toLowerCase()) ? price : null));
+}
+const menuPrice = (menu, l) => menu?.items.find((i) => i.name.toLowerCase() === l.name.toLowerCase())?.price ?? null;
+/** Everything still on the menu at the menu's price of now. */
+function followMenu(id, actorId, place) {
+  const menu = getMenu(place);
+  return reprice(id, actorId, place, (l) => menuPrice(menu, l));
+}
+
+/** Set the price of these items on the menu too. Returns the names that were on it. */
+function setMenuPrice(place, names, price) {
+  const want = names.map((n) => n.toLowerCase());
+  const done = [];
+  withFileLock(menuFile(), () => {
+    const all = readMenus();
+    for (const i of all[place]?.items || []) if (want.includes(i.name.toLowerCase()) && i.price !== price) { i.price = price; done.push(i.name); }
+    if (done.length) writeJson(menuFile(), all);
+  });
+  return done;
+}
+
+/**
+ * This person's running nitips that a changed menu leaves behind: [{ session, index, moved, gone }].
+ * moved = [{ name, from, to }], gone = names that were on the old menu and are not on the new one.
+ */
+function behindMenu(actorId, place, oldMenu, now = Date.now()) {
+  const menu = getMenu(place);
+  return Object.values(readDB().sessions).filter((s) => s.creator.id === actorId && isLive(s, now)).flatMap((s) => {
+    const index = s.places.findIndex((p) => p.name === place && !p.off);
+    if (index < 0) return [];
+    const moved = new Map();
+    const gone = new Set();
+    for (const l of people(s).flatMap((o) => o.lines).filter((x) => x.place === place)) {
+      const to = menuPrice(menu, l);
+      if (to == null) { if (menuPrice(oldMenu, l) != null) gone.add(l.name); }
+      else if (to !== l.price) moved.set(`${l.name}|${l.price}`, { name: l.name, from: l.price, to });
+    }
+    return moved.size || gone.size ? [{ session: s, index, moved: [...moved.values()], gone: [...gone] }] : [];
+  });
+}
+
 /** Same as last time, at today's prices. Never doubles an order that is already there. */
 function repeatLast(id, actorId, who) {
   return updateSession(id, (s, db) => {
@@ -764,9 +831,10 @@ const finishBilling = (id, invoiceId) => updateSession(id, (s) => { s.invoiceId 
 const releaseBilling = (id) => updateSession(id, (s) => { s.status = 'closed'; s.invoiceId = null; return {}; });
 
 module.exports = {
-  MAX_PLACES, SELECT_MAX, readDB, update, getSession, updateSession,
+  MAX_PLACES, SELECT_MAX, MIN_PRICE, readDB, update, getSession, updateSession,
   readMenus, getMenu, placeNames, menuGroups, menuToText, textToMenu, saveMenu,
   cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
+  setPrice, followMenu, setMenuPrice, behindMenu,
   askPrepay, markPrepaid, prepayClaim, dues,
   createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
   liveCards, replaceCard, forgetCard, setPingCard,

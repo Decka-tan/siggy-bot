@@ -6,6 +6,14 @@
  *   deposits: { <id>: { id, ownerId, userId|null, name, entries: [{ amount, at }] } }
  * ownerId = who holds the money (the bill's creator). entries = money in (+) and out (-).
  *
+ * An entry with `gift` is money the owner put in themself to cover someone's shortfall: it pays
+ * bills like the rest, but no transfer came in for it.
+ *
+ * A row is paid in full or not at all. When a deposit covers only part of a new bill's row, the row
+ * is split: it keeps its place with what is left to pay (`fromDeposit` = the part that is covered),
+ * and the covered part becomes a paid row at the end (`partOf` = the index it came from). So
+ * everything that asks for money asks for the rest only.
+ *
  * A bill row paid from a deposit carries `deposit: <id>`. The balance is never stored, it is
  * entries minus those rows. So deleting a bill, unticking a row or fixing its amount puts the
  * balance right by itself, from the bot and from the web alike.
@@ -53,7 +61,7 @@ const accountsOf = (db, ownerId) => Object.values(db.deposits || {}).filter((a) 
  * from = keys of the transfer behind it (ntf:<bank notification>, img:<proof>, msg:<Discord message>):
  * one that was used before is refused, so one transfer can never become two deposits.
  */
-function addEntry(ownerId, person, amount, at = Date.now(), from = []) {
+function addEntry(ownerId, person, amount, at = Date.now(), from = [], { gift = false } = {}) {
   const value = Math.round(num(amount));
   if (!value) return { error: 'amount' };
   if (!isId(person.userId) && !lower(person.name)) return { error: 'person' };
@@ -71,7 +79,7 @@ function addEntry(ownerId, person, amount, at = Date.now(), from = []) {
     }
     const before = balanceOf(db, account);
     if (value < 0 && before + value < 0) { out = { error: 'balance', balance: before }; return false; }
-    account.entries.push({ amount: value, at, ...(from.length ? { from } : {}) });
+    account.entries.push({ amount: value, at, ...(from.length ? { from } : {}), ...(gift ? { gift: true } : {}) });
     out = { account, balance: before + value };
   });
   return saved === false && !out?.error ? { error: 'save' } : out;
@@ -109,8 +117,11 @@ function balancesFor(ownerId, persons) {
   return persons.map((p) => { const a = accounts.find((x) => same(x, p)); return a ? balanceOf(db, a) : 0; });
 }
 
-/** Take one unpaid row off its owner's deposit. Changes `db`; returns what happened, or null without a deposit. */
-function payRow(db, invoice, index, same) {
+/**
+ * Take one unpaid row off its owner's deposit. Changes `db`; returns what happened, or null without a deposit.
+ * split: a deposit that is too small still pays its part (see the top). `amount` is then what is left.
+ */
+function payRow(db, invoice, index, same, split = false) {
   const p = invoice.participants[index];
   const ownerId = invoice.creator?.id;
   if (!p || p.paid || !isId(ownerId) || String(p.userId) === ownerId) return null;
@@ -121,6 +132,13 @@ function payRow(db, invoice, index, same) {
   if (balance < row.amount) {
     // Taken back in full: they are done with deposits, don't mention it on every bill.
     if (balance <= 0 && account.entries[account.entries.length - 1]?.amount < 0) return null;
+    if (split && balance > 0) {
+      const { fromDeposit = 0, partOf, ...rest } = p;
+      invoice.participants.push({ ...rest, amount: balance, paid: true, deposit: account.id, partOf: index });
+      p.amount = row.amount - balance;
+      p.fromDeposit = fromDeposit + balance;
+      return { ...row, amount: p.amount, paid: false, split: true, covered: balance, balance: 0 };
+    }
     return { ...row, paid: false, balance };
   }
   p.paid = true;
@@ -129,22 +147,44 @@ function payRow(db, invoice, index, same) {
 }
 
 /**
- * Pay a bill's open rows from deposits held by its creator. A row is paid in full or left alone.
- * `indexes` limits it to those rows. Returns [{ index, userId, username, amount, paid, balance }].
+ * Pay a bill's open rows from deposits held by its creator. A row is paid in full or left alone,
+ * unless `split` (new rows). `indexes` limits it to those rows.
+ * Returns [{ index, userId, username, amount, paid, balance, split?, covered? }].
  */
-function applyDeposits(invoiceId, indexes = null) {
+function applyDeposits(invoiceId, indexes = null, { split = false } = {}) {
   const out = [];
   const saved = invoiceDb.updateDB((db) => {
     const invoice = db.invoices[invoiceId];
     if (!invoice || !accountsOf(db, invoice.creator?.id).length) return false;
     const same = matcher(db);
     invoice.participants.forEach((_, i) => {
-      const r = !indexes || indexes.includes(i) ? payRow(db, invoice, i, same) : null;
+      const r = !indexes || indexes.includes(i) ? payRow(db, invoice, i, same, split) : null;
       if (r) out.push(r);
     });
-    if (!out.some((r) => r.paid)) return false;
+    if (!out.some((r) => r.paid || r.split)) return false;
   });
-  return saved === false ? out.filter((r) => !r.paid) : out;
+  return saved === false ? out.filter((r) => !r.paid && !r.split) : out;
+}
+
+/**
+ * The owner pays what is left of a split row themself. Returns the row's { amount, userId, username },
+ * or null when it is not such a row, or no longer open at that amount.
+ */
+function coverRest(ownerId, invoiceId, index, amount, at = Date.now()) {
+  let out = null;
+  invoiceDb.updateDB((db) => {
+    const invoice = db.invoices[invoiceId];
+    const p = invoice?.participants?.[index];
+    if (!p || p.paid || !p.fromDeposit || num(p.amount) !== num(amount) || invoice.creator?.id !== String(ownerId)) return false;
+    const same = matcher(db);
+    const account = accountsOf(db, ownerId).find((a) => same(a, personOf(p)));
+    if (!account) return false;
+    account.entries.push({ amount: num(p.amount), at, gift: true });
+    p.paid = true;
+    p.deposit = account.id;
+    out = { amount: num(p.amount), userId: p.userId, username: p.username };
+  });
+  return out;
 }
 
 /** This person's open rows on the owner's bills, oldest first. */
@@ -180,7 +220,7 @@ function view(ownerId, accountId) {
   if (!account || account.ownerId !== String(ownerId)) return null;
   const open = openRows(db, account);
   const history = [
-    ...account.entries.map((e) => ({ at: e.at, amount: num(e.amount), title: null })),
+    ...account.entries.map((e) => ({ at: e.at, amount: num(e.amount), title: null, ...(e.gift ? { gift: true } : {}) })),
     ...rowsOf(db, account.id).map(({ invoice, p }) => ({ at: invoice.createdAt, amount: -num(p.amount), title: invoice.title || 'Tagihan' })),
   ].sort((a, b) => b.at - a.at);
   return { account, balance: balanceOf(db, account), history, open: { count: open.length, total: open.reduce((t, r) => t + num(r.p.amount), 0) } };
@@ -223,7 +263,7 @@ function knownPeople(ownerId, max = 25) {
 
 /** Deposit money that came in (or went back) for this owner in a time window. */
 const movedBetween = (db, ownerId, since, until) => accountsOf(db, ownerId)
-  .flatMap((a) => a.entries).filter((e) => e.at >= since && e.at <= until).reduce((t, e) => t + num(e.amount), 0);
+  .flatMap((a) => a.entries).filter((e) => !e.gift && e.at >= since && e.at <= until).reduce((t, e) => t + num(e.amount), 0);
 
 const accountFrom = (key) => usedBy(invoiceDb.readDB(), key) || null;
 const isUsed = (key) => !!accountFrom(key);
@@ -256,7 +296,7 @@ function recentlyPaid(ownerId, person, amount, since) {
 /** What this person still owes the owner. */
 const openTotal = (ownerId, person) => openRows(invoiceDb.readDB(), { ...person, ownerId: String(ownerId) }).reduce((t, r) => t + num(r.p.amount), 0);
 
-/** Money put in for this owner: [{ amount, at, from, name, userId }]. */
-const entriesOf = (ownerId) => { const db = invoiceDb.readDB(); return accountsOf(db, ownerId).flatMap((a) => a.entries.map((e) => ({ ...e, name: a.name, userId: a.userId }))); };
+/** Money that came in for this owner, so without gifts: [{ amount, at, from, name, userId }]. */
+const entriesOf = (ownerId) => { const db = invoiceDb.readDB(); return accountsOf(db, ownerId).flatMap((a) => a.entries.filter((e) => !e.gift).map((e) => ({ ...e, name: a.name, userId: a.userId }))); };
 
-module.exports = { addEntry, dropEntry, balancesFor, entriesOf, accountFrom, isUsed, holdersFor, nameFor, recentlyPaid, openTotal, applyDeposits, payOpenRows, view, summary, knownPeople, movedBetween, isId };
+module.exports = { addEntry, dropEntry, balancesFor, entriesOf, accountFrom, isUsed, holdersFor, nameFor, recentlyPaid, openTotal, applyDeposits, coverRest, payOpenRows, view, summary, knownPeople, movedBetween, isId };

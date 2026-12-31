@@ -73,20 +73,56 @@ test('a new bill is paid from the deposit, the DM says what is left, others stil
   assert.doesNotMatch(to[OWNER.id], /Silakan lunasi/);
 });
 
-test('not enough balance: nothing is taken, and both sides are told', async () => {
-  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 10000);
-  const { invoice, deposits } = await bill([row(ANI, 15000)]);
-  assert.equal(db.getInvoice(invoice.id).participants[0].paid, false);
-  assert.equal(bal(OWNER, 'ani'), 10000);
-  assert.match(cmd.depositLines(deposits), /tinggal Rp 10\.000, gak cukup/);
-  assert.match(dms[0][1], /gak cukup[^]*Silakan lunasi/);
+test('not enough balance: it pays its part and only the rest is asked, everywhere', async () => {
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 16000);
+  const { invoice, deposits } = await bill([row(ANI, 17000), row(BUDI, 5000)]);
+  const saved = db.getInvoice(invoice.id);
+  // What is still open keeps its place, so whatever looks a person up finds that one first.
+  assert.deepEqual(saved.participants.map((p) => [p.username, p.amount, p.paid]), [['ani', 1000, false], ['budi', 5000, false], ['ani', 16000, true]]);
+  assert.equal(saved.totalAmount, 22000);
+  assert.equal(bal(OWNER, 'ani'), 0);
+  assert.match(cmd.depositLines(deposits), /ani kepotong Rp 16\.000 dari deposit, kurangnya \*\*Rp 1\.000\*\* ketagih/);
+  assert.match(flat(edits.get(saved.messageId)), /2 orang[^]*Sisa Rp 6\.000/);
+  const mine = dms.filter(([id]) => id === ANI.id);
+  assert.equal(mine.length, 1);
+  assert.match(mine[0][1], /Invoice Baru[^]*Tinggal bayar: \*\*Rp 1\.000\*\*[^]*Totalnya Rp 17\.000, yang Rp 16\.000 udah kepotong[^]*Silakan lunasi/);
+  assert.match(cancelledText(mine[0][1]), /Dihapus[^]*balik lagi ke deposit[^]*gak perlu dibayar/);
+  assert.equal(db.getUserDebts(ANI.id)[0].amount, 1000);
+  db.deleteInvoice(invoice.id);
+  assert.equal(bal(OWNER, 'ani'), 16000);
+});
+
+test('a split row that goes to someone else goes there whole, and the deposit comes back', async () => {
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 16000);
+  const { invoice } = await bill([row(ANI, 17000)]);
+  const r = db.editParticipant(invoice.id, 0, { username: 'citra', amount: 1000 });
+  assert.deepEqual(r.rows, [0, 1]);
+  assert.deepEqual(db.getInvoice(invoice.id).participants.map((p) => [p.username, p.amount, p.paid]), [['citra', 1000, false], ['citra', 16000, false]]);
+  assert.equal(bal(OWNER, 'ani'), 16000);
+  // Two open rows of one person are one choice when marking paid.
+  let said;
+  await simple.handleInvoiceButton({ customId: `invoice_pay_${invoice.id}`, user: OWNER, client, guild, guildId: '1', reply: async (p) => { said = p; } }, 'pay');
+  assert.deepEqual(said.components[0].toJSON().components[0].options.map((o) => o.label), ['citra - Rp 17.000']);
+});
+
+test('the owner covers the rest: paid, no money came in, once', async () => {
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 16000);
+  const { invoice } = await bill([row(ANI, 17000)]);
+  assert.equal(D.coverRest(BUDI.id, invoice.id, 0, 1000), null);
+  assert.equal(D.coverRest(OWNER.id, invoice.id, 0, 900), null);
+  assert.equal(D.coverRest(OWNER.id, invoice.id, 0, 1000).amount, 1000);
+  assert.equal(D.coverRest(OWNER.id, invoice.id, 0, 1000), null);
+  assert.ok(db.getInvoice(invoice.id).participants.every((p) => p.paid));
+  assert.equal(bal(OWNER, 'ani'), 0);
+  assert.equal(D.movedBetween(db.readDB(), OWNER.id, 0, Date.now() + 1), 16000);
+  assert.equal(D.entriesOf(OWNER.id).length, 1);
 });
 
 test('two rows on one bill never take more than the balance', async () => {
   D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 20000);
   const { invoice } = await bill([row(ANI, 15000), row(ANI, 15000)]);
-  assert.deepEqual(db.getInvoice(invoice.id).participants.map((p) => p.paid), [true, false]);
-  assert.equal(bal(OWNER, 'ani'), 5000);
+  assert.deepEqual(db.getInvoice(invoice.id).participants.map((p) => [p.amount, p.paid]), [[15000, true], [10000, false], [5000, true]]);
+  assert.equal(bal(OWNER, 'ani'), 0);
 });
 
 test('a deposit only pays bills of the one who holds it', async () => {

@@ -28,6 +28,8 @@ const DEPOSIT_NOTE = '_Gak perlu transfer lagi._';
 const PAID_NOTE = '_Bagian kamu udah ditandai lunas, gak perlu bayar._';
 const CREATOR_NOTE = '_Kamu yang nagih, jadi gak ada yang perlu kamu bayar._';
 
+const TAKEN = 'udah kepotong dari deposit kamu';
+
 const money = (n) => `${n < 0 ? '-' : ''}Rp ${rupiah(Math.abs(n))}`;
 
 /** For whoever made the bill: what it adds up to and how much is still out. */
@@ -36,7 +38,7 @@ function creatorText(invoice, row) {
   const others = rows.filter((p) => !p.paid && p.userId !== row.userId);
   return `${CREATOR_HEADER}\n\n` +
     `**${invoice.title || 'Untitled'}**\n` +
-    `💰 Total: ${money(rows.reduce((t, p) => t + (Number(p.amount) || 0), 0))}, ${rows.length} orang\n` +
+    `💰 Total: ${money(rows.reduce((t, p) => t + (Number(p.amount) || 0), 0))}, ${require('./invoice-db.cjs').headcount(invoice)} orang\n` +
     `👤 Bagian kamu sendiri: ${money(row.amount)}\n` +
     `📅 Tanggal: ${invoice.date}\n` +
     (others.length ? `⏳ Yang belum bayar: ${others.length} orang, ${money(others.reduce((t, p) => t + (Number(p.amount) || 0), 0))}\n\n` : '✅ Semuanya udah lunas\n\n') +
@@ -63,11 +65,13 @@ function noticeText(invoice, row, deposit = null) {
 }
 
 function newInvoiceText(invoice, amount, deposit = null) {
-  const note = deposit
+  const note = deposit && !deposit.split
     ? `💰 Deposit kamu tinggal ${money(deposit.balance)}, gak cukup, jadi belum kepotong.\n\n${PAY_NOTE}` : PAY_NOTE;
   return `${NEW_INVOICE_HEADER}\n\n` +
     `Kamu ditambahkan ke invoice: **${invoice.title || 'Untitled'}**\n` +
-    `💰 Jumlah: Rp ${rupiah(amount)}\n` +
+    (deposit?.split
+      ? `💰 Tinggal bayar: **Rp ${rupiah(amount)}**\n💳 Totalnya Rp ${rupiah(amount + deposit.covered)}, yang Rp ${rupiah(deposit.covered)} ${TAKEN}\n`
+      : `💰 Jumlah: Rp ${rupiah(amount)}\n`) +
     `📅 Tanggal: ${invoice.date}\n` +
     `👤 Dibuat oleh: ${invoice.creator.username}\n\n` +
     note;
@@ -81,6 +85,7 @@ function cancelledText(original) {
   const header = HEADERS.find((h) => original.startsWith(h));
   return (header ? original.replace(header, '🗑️ **Invoice Dihapus**') : original)
     .replace(/_Silakan lunasi[^\n]*_\s*$/, CANCELLED_NOTE)
+    .replace(TAKEN, 'balik lagi ke deposit kamu')
     .replace(PAID_NOTE, CANCELLED_NOTE)
     .replace(CREATOR_NOTE, '_Udah kamu hapus._')
     .replace(DEPOSIT_NOTE, REFUNDED_NOTE)
