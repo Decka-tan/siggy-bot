@@ -7,8 +7,9 @@
  * Anything else goes to the opener, who takes it in or refuses (commands/deposit-offers.cjs).
  *
  * COMING UP SHORT. The price can go up after someone paid. The opener then sees who is short and by
- * how much in Atur, and decides per person: ask for the rest, or cover it. A bill made before that
- * is settled takes what is there and asks for the rest (utils/deposit-db.cjs).
+ * how much in Atur, and decides per person: ask for the rest, or cover it for now. Covered = the bill
+ * is paid and their deposit goes below zero, which their next deposit or bill makes up for. A bill
+ * made before that is settled takes what is there and asks for the rest (utils/deposit-db.cjs).
  */
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } = require('discord.js');
 const N = require('../lib/nitip.cjs');
@@ -18,7 +19,7 @@ const YELLOW = 0xf5b301;
 const md = (s) => String(s || '').replace(/([\\*_~`|<>#[\]()])/g, '\\$1');
 const titleOf = (s) => N.activePlaces(s).map((p) => p.name).join(' + ') || 'nitip';
 
-/** What each of these orders still needs: [{ sum, due, unpriced }]. */
+/** What each of these orders still needs: [{ sum, due, gap, unpriced }]. */
 const duesOf = (s, orders) => N.dues(s, orders, D.balancesFor(s.creator.id, orders.map((o) => ({ userId: o.userId, name: o.name }))));
 
 /** Keys of the orders that are covered already. The opener's own order never counts: they pay the seller. */
@@ -46,8 +47,9 @@ async function start(interaction, s) {
   if (me.id === s.creator.id) return refuse('Lo yang nalangin, jadi gak perlu bayar.');
   const order = N.findOrder(s, me.id);
   if (!order || !N.linesOf(s, order).length) return refuse('Lo belum pesen. Klik **Pesen** dulu, baru bayar.');
-  const [{ sum, due, unpriced }] = duesOf(s, [order]);
+  const [{ sum, due, gap, unpriced }] = duesOf(s, [order]);
   if (unpriced) return refuse('Ada pesenan lo yang harganya belum ketauan. Bayarnya nanti aja pas tagihannya jadi.');
+  if (!due && gap) return refuse(`✅ Pesenan lo **${N.rp(sum)}** udah aman. Kurangnya ${N.rp(gap)} ditalangin <@${s.creator.id}> dulu, otomatis ikut ke tagihan lo berikutnya.`);
   if (!due) return refuse(`✅ Pesenan lo **${N.rp(sum)}** udah ketutup deposit. Pas tagihannya jadi, langsung lunas.`);
 
   await interaction.deferReply({ ephemeral: true }); // the DM below may take longer than Discord waits
@@ -76,7 +78,8 @@ async function start(interaction, s) {
 }
 
 /**
- * Who has money in, but not enough: [{ key, name, userId, sum, have, due, asked, row? }].
+ * Who has money in, but not enough: [{ key, name, userId, sum, have, due, asked, covered?, row? }].
+ * covered = the opener already said they cover it.
  * Before the bill from the orders; after it from the rows that were split (row = its index).
  */
 function shorts(s) {
@@ -90,10 +93,14 @@ function shorts(s) {
     const orders = N.people(s).filter((o) => o.userId !== s.creator.id);
     const due = duesOf(s, orders);
     return orders.map((o, i) => ({ key: o.key, name: o.name, userId: o.userId, ...due[i] }))
-      .filter((o) => !o.unpriced && o.due > 0 && o.due < o.sum)
-      .map((o) => ({ ...o, have: o.sum - o.due, asked: !!s.prepay?.[o.userId]?.at && s.prepay[o.userId].amount === o.due }));
+      .filter((o) => !o.unpriced && o.gap > 0 && o.gap < o.sum)
+      .map(({ gap, ...o }) => ({ ...o, due: gap, covered: !o.due, have: o.sum - gap, asked: !!s.prepay?.[o.userId]?.at && s.prepay[o.userId].amount === gap }));
   } catch (e) { console.error('[Prepay] could not work out who is short:', e.message); return []; }
 }
+
+/** What the opener covers on the bill that is about to be made. names = N.billNames, what the bill calls them. */
+const advancesOf = (s, names = []) => shorts(s).filter((p) => p.covered)
+  .map((p) => ({ userId: p.userId, name: names.find((n) => n.key === p.key)?.name || p.name, amount: p.due }));
 
 /** Ask one person for the rest, in their DM. Returns null when it was sent, else why not. */
 async function askRest(client, s, short) {
@@ -112,23 +119,23 @@ async function askRest(client, s, short) {
     console.log(`[Prepay] asking ${short.name} for the rest failed: ${e.message}`);
     return `DM ke **${md(short.name)}** gak nyampe, jadi tagih langsung ke orangnya ya.`;
   }
+  if (short.covered) N.setAdvance(s.id, short.key, 0);
   N.askPrepay(s.id, short.userId, short.due);
   require('./payment.cjs').dropClaim(short.userId);
   return null;
 }
 
-/** The opener covers the rest. Returns null when it is saved, else why not. */
+/** The opener covers the rest for now; that person owes it. Returns null when it is saved, else why not. */
 async function coverRest(client, s, short) {
   if (short.row == null) {
-    const r = D.addEntry(s.creator.id, { userId: short.userId, name: short.name }, short.due, Date.now(), [], { gift: true });
-    return r.error ? 'Gagal kesimpen, belum ada yang berubah. Coba lagi.' : null;
+    return N.setAdvance(s.id, short.key, short.due).error || null; // they hear about it with the bill
   }
   if (!D.coverRest(s.creator.id, s.invoiceId, short.row, short.due)) return 'Yang ini udah lunas atau udah berubah.';
   await require('./invoice-simple.cjs').redrawInvoice(client, s.invoiceId);
   if (D.isId(short.userId)) {
     // They were just asked for it.
     await client.users.fetch(short.userId)
-      .then((u) => u.send({ content: `✅ Kurangnya ${N.rp(short.due)} di **${md(titleOf(s))}** ditalangin ${md(s.creator.username)}. Kamu udah lunas, gak perlu transfer lagi.`, allowedMentions: { parse: [] } }))
+      .then((u) => u.send({ content: `✅ Kurangnya ${N.rp(short.due)} di **${md(titleOf(s))}** ditalangin ${md(s.creator.username)} dulu, jadi tagihan ini lunas.\nYang ${N.rp(short.due)} otomatis ikut ke tagihan kamu berikutnya, atau kepotong pas kamu deposit lagi.`, allowedMentions: { parse: [] } }))
       .catch((e) => console.log(`[Prepay] DM to ${short.name} failed: ${e.message}`));
   }
   return null;
@@ -205,4 +212,4 @@ async function fromProof(message, { files, image, hasBills, reusedReply }) {
   return true;
 }
 
-module.exports = { start, fromProof, arrived, settleLate, coveredKeys, shorts, askRest, coverRest };
+module.exports = { start, fromProof, arrived, settleLate, coveredKeys, shorts, advancesOf, askRest, coverRest };

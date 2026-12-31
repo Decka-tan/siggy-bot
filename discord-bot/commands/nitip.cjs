@@ -461,13 +461,16 @@ function managePanel(s, note) {
   const list = N.shoppingText(s);
   const missing = all.filter((o) => N.unpriced(o.lines));
   const short = require('./prepay.cjs').shorts(s).slice(0, N.SELECT_MAX);
+  const named = (list) => list.map((p) => `**${md(p.name)}** ${N.rp(p.due)}`).join(', ');
+  const [open, lent] = [short.filter((p) => !p.covered), short.filter((p) => p.covered)];
   const embed = new EmbedBuilder().setColor(COLOR[s.status])
     .setTitle(all.length ? `Belanjaan ${all.length} orang, ${N.rp(N.total(s))}` : 'Belum ada yang pesen')
     .setDescription(N.cut([
       note,
       list ? `\`\`\`\n${N.cut(list, 3000)}\n\`\`\`` : null,
       missing.length ? `Harganya belum ada: ${missing.map(who).join(', ')}` : null,
-      short.length ? N.cut(`⚠️ Udah bayar tapi kurang: ${short.map((p) => `**${md(p.name)}** ${N.rp(p.due)}`).join(', ')}`, 700) : null,
+      open.length ? N.cut(`⚠️ Udah bayar tapi kurang: ${named(open)}`, 400) : null,
+      lent.length ? N.cut(`🤝 Lo talangin dulu, masuk ke tagihan mereka berikutnya: ${named(lent)}`, 400) : null,
     ].filter(Boolean).join('\n\n') || 'Pesenan orang bakal kejumlah di sini, tinggal dibaca pas mesen.', 4000));
 
   const rows = [];
@@ -478,7 +481,7 @@ function managePanel(s, note) {
   }
   if (short.length) {
     rows.push(row(new StringSelectMenuBuilder().setCustomId(id('short', s.id)).setPlaceholder('Yang kurang: tagih atau talangin?')
-      .addOptions(short.map((p) => ({ label: N.cut(`${p.name}, kurang ${N.rp(p.due)}`, 100), value: p.key, description: N.cut(`Udah masuk ${N.rp(p.have)} dari ${N.rp(p.sum)}${p.asked ? ', udah ditagih' : ''}`, 100) })))));
+      .addOptions(short.map((p) => ({ label: N.cut(`${p.name}, kurang ${N.rp(p.due)}`, 100), value: p.key, description: N.cut(`Udah masuk ${N.rp(p.have)} dari ${N.rp(p.sum)}${p.covered ? ', lo talangin' : p.asked ? ', udah ditagih' : ''}`, 100) })))));
   }
   if (s.status === 'billed') {
     embed.setFooter({ text: 'Udah jadi tagihan' });
@@ -501,9 +504,10 @@ function managePanel(s, note) {
 /** One person who is short, and the two ways out. The amount is in the ids, so an old panel can't act on a new one. */
 function shortPanel(s, p) {
   const embed = new EmbedBuilder().setColor(YELLOW).setTitle(N.cut(`${p.name} kurang ${N.rp(p.due)}`, 256))
-    .setDescription(`Pesenannya ${N.rp(p.sum)}, yang udah masuk ${N.rp(p.have)}.${p.row != null ? '\nKurangnya udah ditagih di tagihannya.' : p.asked ? '\nUdah ditagih lewat DM.' : ''}`);
-  const buttons = [button(id('shortgift', s.id, p.key, p.due), `Gw talangin ${N.rp(p.due)}`, ButtonStyle.Secondary)];
-  if (p.row == null) buttons.unshift(button(id('shortask', s.id, p.key, p.due), p.asked ? 'Tagih lagi' : `Tagih ${N.rp(p.due)}`, ButtonStyle.Primary));
+    .setDescription(`Pesenannya ${N.rp(p.sum)}, yang udah masuk ${N.rp(p.have)}.${p.covered ? '\nLo talangin dulu, kurangnya masuk ke tagihan dia berikutnya.'
+      : `${p.row != null ? '\nKurangnya udah ditagih di tagihannya.' : p.asked ? '\nUdah ditagih lewat DM.' : ''}\n\n**Talangin** = tagihan ini lunas, kurangnya otomatis masuk ke tagihan dia berikutnya.`}`);
+  const buttons = p.covered ? [] : [button(id('shortgift', s.id, p.key, p.due), `Talangin ${N.rp(p.due)}`, ButtonStyle.Secondary)];
+  if (p.row == null) buttons.unshift(button(id('shortask', s.id, p.key, p.due), p.covered ? 'Gak jadi, tagih sekarang' : p.asked ? 'Tagih lagi' : `Tagih ${N.rp(p.due)}`, ButtonStyle.Primary));
   return { content: '', embeds: [embed], components: [row(...buttons, button(id('manage', s.id), 'Balik', ButtonStyle.Secondary))], ephemeral: true };
 }
 
@@ -683,7 +687,8 @@ async function submitSetup(interaction, s) {
 
 async function submitBill(interaction, s) {
   const draft = { title: interaction.fields.getTextInputValue('title'), people: interaction.fields.getTextInputValue('people'), extra: interaction.fields.getTextInputValue('extra') || '' };
-  const parsed = N.parseBill(draft.people, N.billNames(s, billNameOf()), draft.extra, s.creator.id);
+  const names = N.billNames(s, billNameOf());
+  const parsed = N.parseBill(draft.people, names, draft.extra, s.creator.id);
   if (parsed.error) {
     // Keep what was typed; the button reopens the form with it.
     N.updateSession(s.id, (x) => { x.draft = draft; return {}; });
@@ -700,6 +705,7 @@ async function submitBill(interaction, s) {
     const { invoice, rewards, deposits } = await require('./invoice-simple.cjs').createAndPostInvoice({
       guild: interaction.guild, channelId, creator: { id: interaction.user.id, username: interaction.user.username },
       title: N.clean(draft.title) || 'Makan siang', date: N.wibDate(s.createdAt), participants: parsed.participants,
+      advances: require('./prepay.cjs').advancesOf(s, names),
     });
     const done = N.finishBilling(s.id, invoice.id);
     await require('./prepay.cjs').settleLate(interaction.client, s.id);
@@ -874,7 +880,7 @@ async function handleNitipInteraction(interaction) {
     case 'short': case 'shortask': case 'shortgift': {
       const [key, amount] = interaction.values || args;
       const prepay = require('./prepay.cjs');
-      const p = prepay.shorts(s).find((x) => x.key === key && (action === 'short' || x.due === Number(amount)));
+      const p = prepay.shorts(s).find((x) => x.key === key && (action === 'short' || (x.due === Number(amount) && !(action === 'shortgift' && x.covered))));
       if (!p) return refuse(interaction, 'Yang ini udah beres atau jumlahnya udah berubah. Buka **Atur** lagi.');
       if (action === 'short') return show(interaction, shortPanel(s, p));
       const gift = action === 'shortgift';
@@ -882,9 +888,9 @@ async function handleNitipInteraction(interaction) {
       await interaction.update({ embeds: [new EmbedBuilder().setColor(YELLOW).setTitle(gift ? 'Lagi dicatet…' : 'Lagi dikirim…')], components: [] });
       const why = await (gift ? prepay.coverRest : prepay.askRest)(client, s, p);
       const { ephemeral, ...panel } = managePanel(N.getSession(sid), why ? `⚠️ ${why}` : gift
-        ? `✅ Kurangnya ${md(p.name)} ${N.rp(p.due)} lo talangin.` : `✅ ${md(p.name)} udah di-DM buat transfer ${N.rp(p.due)}.`);
+        ? `✅ Kurangnya ${md(p.name)} ${N.rp(p.due)} lo talangin. Otomatis masuk tagihan dia berikutnya.` : `✅ ${md(p.name)} udah di-DM buat transfer ${N.rp(p.due)}.`);
       await interaction.editReply({ ...panel, allowedMentions: { parse: [] } });
-      return gift ? refreshCard(client, sid) : undefined;
+      return refreshCard(client, sid);
     }
     case 'people': return show(interaction, peoplePanel(s));
     case 'pick': case 'pickhad': case 'pickpast': {

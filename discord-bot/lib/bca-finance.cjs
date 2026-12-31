@@ -1318,7 +1318,7 @@ function siggyBills() {
       const people = (i.participants || [])
         .map((p, idx) => ({ p, idx }))
         .filter(({ p }) => String(p.userId || '') !== owner)
-        .map(({ p, idx }) => ({ name: p.username, amount: Number(p.amount) || 0, paid: !!p.paid, idx, ...(p.deposit ? { deposit: true } : {}) }));
+        .map(({ p, idx }) => ({ name: p.username, amount: Number(p.amount) || 0, paid: !!p.paid, idx, ...(p.deposit ? { deposit: true } : {}), ...(p.carry ? { carry: Number(p.carry) } : {}) }));
       return { id: i.id, at, title: i.title || '(tanpa judul)', people, total: Number(i.totalAmount) || 0 };
     })
     .filter((b) => b.people.length);
@@ -1532,7 +1532,9 @@ function friendsShares(ledger = loadLedger(), bills = siggyBills()) {
       out.set(r.id, o);
     }
   };
-  const list = bills.map((b) => ({ b, share: b.people.reduce((n, p) => n + p.amount, 0), day: wibDayOf(b.at) }))
+  // What someone still owed from an earlier bill is asked for here, but was not paid to this seller.
+  const before = (b) => b.people.reduce((n, p) => n + (p.carry || 0), 0);
+  const list = bills.map((b) => ({ b: { ...b, total: b.total - before(b) }, share: b.people.reduce((n, p) => n + p.amount, 0) - before(b), day: wibDayOf(b.at) }))
     .filter((x) => x.share > 0).sort((a, b) => b.share - a.share);
 
   // Exact totals first, for every bill, fewest debits first, so a loose match cannot take a debit that belongs to another bill.

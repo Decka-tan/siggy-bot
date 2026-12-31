@@ -29,6 +29,8 @@ const PAID_NOTE = '_Bagian kamu udah ditandai lunas, gak perlu bayar._';
 const CREATOR_NOTE = '_Kamu yang nagih, jadi gak ada yang perlu kamu bayar._';
 
 const TAKEN = 'udah kepotong dari deposit kamu';
+const LATER = 'Otomatis ikut ke tagihan kamu berikutnya, atau kepotong pas kamu deposit lagi.';
+const CARRIED = 'Udah termasuk kurangan kamu sebelumnya';
 
 const money = (n) => `${n < 0 ? '-' : ''}Rp ${rupiah(Math.abs(n))}`;
 
@@ -50,7 +52,9 @@ function paidText(invoice, amount, deposit) {
   return `${deposit ? DEPOSIT_HEADER : PAID_HEADER}\n\n` +
     `Invoice: **${invoice.title || 'Untitled'}**\n` +
     `💰 Jumlah: Rp ${rupiah(amount)}\n` +
-    (deposit ? `💳 Sisa deposit: ${money(deposit.balance)}\n` : '') +
+    (!deposit ? '' : deposit.balance < 0
+      ? `💳 Deposit kamu kurang ${money(-deposit.balance)}, ditalangin ${invoice.creator.username} dulu. ${LATER}\n`
+      : `💳 Sisa deposit: ${money(deposit.balance)}\n`) +
     `📅 Tanggal: ${invoice.date}\n` +
     `👤 Dibuat oleh: ${invoice.creator.username}\n\n` +
     (deposit ? DEPOSIT_NOTE : PAID_NOTE);
@@ -65,13 +69,13 @@ function noticeText(invoice, row, deposit = null) {
 }
 
 function newInvoiceText(invoice, amount, deposit = null) {
-  const note = deposit && !deposit.split
+  const note = deposit && !deposit.split && !deposit.carried
     ? `💰 Deposit kamu tinggal ${money(deposit.balance)}, gak cukup, jadi belum kepotong.\n\n${PAY_NOTE}` : PAY_NOTE;
   return `${NEW_INVOICE_HEADER}\n\n` +
     `Kamu ditambahkan ke invoice: **${invoice.title || 'Untitled'}**\n` +
     (deposit?.split
       ? `💰 Tinggal bayar: **Rp ${rupiah(amount)}**\n💳 Totalnya Rp ${rupiah(amount + deposit.covered)}, yang Rp ${rupiah(deposit.covered)} ${TAKEN}\n`
-      : `💰 Jumlah: Rp ${rupiah(amount)}\n`) +
+      : `💰 Jumlah: Rp ${rupiah(amount)}\n${deposit?.carried ? `➕ ${CARRIED}: Rp ${rupiah(deposit.carried)}\n` : ''}`) +
     `📅 Tanggal: ${invoice.date}\n` +
     `👤 Dibuat oleh: ${invoice.creator.username}\n\n` +
     note;
@@ -86,6 +90,8 @@ function cancelledText(original) {
   return (header ? original.replace(header, '🗑️ **Invoice Dihapus**') : original)
     .replace(/_Silakan lunasi[^\n]*_\s*$/, CANCELLED_NOTE)
     .replace(TAKEN, 'balik lagi ke deposit kamu')
+    .replace(CARRIED, 'Yang ini pindah ke tagihan kamu berikutnya')
+    .replace(/💳 Deposit kamu kurang [^\n]*\n/, '')
     .replace(PAID_NOTE, CANCELLED_NOTE)
     .replace(CREATOR_NOTE, '_Udah kamu hapus._')
     .replace(DEPOSIT_NOTE, REFUNDED_NOTE)

@@ -213,6 +213,7 @@ function editParticipant(invoiceId, index, { username, amount }) {
   if (!Number.isFinite(value) || value <= 0) return { success: false, error: 'Jumlah tidak valid' };
 
   const before = { username: p.username, amount: p.amount };
+  let owed = value;
   let depositReturned = false;
   // A row split over a deposit (utils/deposit-db.cjs) is one order: both halves go to the new person.
   const rows = invoice.participants.map((x, i) => i).filter((i) => i === index || invoice.participants[i].partOf === index || p.partOf === i);
@@ -222,16 +223,27 @@ function editParticipant(invoiceId, index, { username, amount }) {
     for (const x of rows.map((i) => invoice.participants[i])) {
       if (x.deposit) { x.paid = false; delete x.deposit; depositReturned = true; }
       delete x.fromDeposit;
+      if (x.carry) {
+        // What the first person still owed stays theirs, unless a new amount was typed.
+        if (x === p && value === Number(before.amount)) owed = value - x.carry;
+        x.notes = String(x.notes || '').split(' + ').filter((n) => n !== carryNote(x.carry)).join(' + ');
+        delete x.carry;
+        delete x.carryFrom;
+      }
       x.username = name;
       x.userId = userId;
     }
   }
-  p.amount = value;
+  p.amount = owed;
+  if (p.carry > owed) p.carry = owed;
   invoice.totalAmount = invoice.participants.reduce((sum, x) => sum + (Number(x.amount) || 0), 0);
 
   writeDB(db);
   return { success: true, before, after: { username: p.username, amount: p.amount }, depositReturned, rows, invoice };
 }
+
+/** On a row that also asks for what was still owed (utils/deposit-db.cjs). */
+const carryNote = (amount) => `kurangan sebelumnya ${Number(amount).toLocaleString('id-ID')}`;
 
 /** People on a bill. A row split over a deposit is still one person's. */
 const headcount = (invoice) => (invoice.participants || []).filter((p) => p.partOf == null).length;
@@ -689,6 +701,7 @@ function calculateTotalOwed(creatorId, guildId) {
 
 module.exports = {
   headcount,
+  carryNote,
   // Mutating: read-modify-write must be serialised across bot + web.
   createInvoice: locked(createInvoice),
   addParticipants: locked(addParticipants),

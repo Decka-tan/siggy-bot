@@ -216,6 +216,11 @@ test('friendsShares: one bill paid in several goes', () => {
   sh = run([row('a', 70000), row('b', 50000)], [bill('b1', 130000, 110000)]);
   assert.deepEqual([sh.get('a').friends, sh.get('b').friends], [70000, 40000]);
 
+  // 1.000 still owed from an earlier bill is asked for along with this one, but the seller never got it
+  sh = run([row('a', 31000), row('b', 30000)], [{ ...bill('b1', 31000, 18000), people: [{ name: 'Alice', amount: 18000, carry: 1000, paid: false, idx: 0 }] }]);
+  assert.equal(sh.get('b').friends, 17000);
+  assert.equal(sh.has('a'), false);
+
   // not enough food spending that day: paid some other way, nothing is deducted
   sh = run([row('a', 70000), row('b', 20000), row('x', 500000, 'Belanja')], [bill('b1', 130000, 110000)]);
   assert.equal(sh.size, 0);

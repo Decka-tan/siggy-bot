@@ -80,8 +80,9 @@ async function proof(text, same) {
 }
 async function makeBill(sid, opener, amount) {
   N.setStatus(sid, opener.id, 'closed');
+  const advances = require('../commands/prepay.cjs').advancesOf(N.getSession(sid));
   N.claimBilling(sid, opener.id, () => false);
-  const { invoice } = await require('../commands/invoice-simple.cjs').createAndPostInvoice({ guild, channelId: '55', creator: opener, title: 'Ayam', date: '2026-12-30', participants: [{ userId: BUDI.id, username: 'budi', amount }] });
+  const { invoice } = await require('../commands/invoice-simple.cjs').createAndPostInvoice({ guild, channelId: '55', creator: opener, title: 'Ayam', date: '2026-12-30', participants: [{ userId: BUDI.id, username: 'budi', amount }], advances });
   N.finishBilling(sid, invoice.id);
   await settled();
   return db.getInvoice(invoice.id).participants[0];
@@ -291,14 +292,43 @@ test('price up after paying: the opener asks for the rest, and only that is paid
 test('price up after paying: the opener covers it, once', async () => {
   const sid = await paid15();
   await newPrice(BANK, sid, '17k');
-  const gift = press((await pick(BANK, sid, BUDI.id)).reply, 'talangin').custom_id;
+  const gift = press((await pick(BANK, sid, BUDI.id)).reply, 'Talangin').custom_id;
   assert.match((await click(BUDI, gift)).reply.content, /cuma buat/);
-  assert.match(flat((await click(BANK, gift)).edit), /Rp 2\.000 lo talangin/);
+  assert.match(flat((await click(BANK, gift)).edit), /Rp 2\.000 lo talangin[^]*🤝 Lo talangin dulu[^]*budi/);
   assert.match((await click(BANK, gift)).reply.content, /udah beres/);
   assert.match(card(sid), /✅/);
-  assert.equal(balance(BANK), 17000);
-  assert.equal((await makeBill(sid, BANK, 17000)).paid, true);
+  assert.equal(balance(BANK), 15000); // nothing came in
+  assert.match((await click(BUDI, `ntp|prepay|${sid}`)).reply.content, /Rp 2\.000 ditalangin[^]*tagihan lo berikutnya/);
+  const before = to(BUDI).length;
+  const row = await makeBill(sid, BANK, 17000);
+  assert.deepEqual([row.amount, row.paid], [17000, true]);
+  assert.equal(balance(BANK), -2000);
+  assert.equal(to(BUDI).length, before + 1);
+  assert.match(to(BUDI).at(-1).content, /^✅ \*\*Lunas[^]*kurang Rp 2\.000, ditalangin owner dulu[^]*tagihan kamu berikutnya/);
+  // Next day: paying up front asks for both, and the bill is then covered.
+  const next = round(BANK);
+  assert.match(flat((await click(BUDI, `ntp|prepay|${next}`)).edit), /\*\*Rp 19\.000\*\*[^]*kekurangan deposit Rp 2\.000/);
+  assert.equal((await makeBill(next, BANK, 17000)).amount, 19000); // or not paid up front: the bill asks for it
   assert.equal(balance(BANK), 0);
+});
+
+test('covering can be taken back, and stops counting when the price goes up again', async () => {
+  const sid = await paid15();
+  await newPrice(BANK, sid, '17k');
+  await click(BANK, press((await pick(BANK, sid, BUDI.id)).reply, 'Talangin').custom_id);
+  const panel = (await pick(BANK, sid, BUDI.id)).reply;
+  assert.equal(press(panel, 'Talangin'), undefined);
+  await click(BANK, press(panel, 'Gak jadi, tagih').custom_id);
+  assert.match(to(BUDI).at(-1).content, /Kurang Rp 2\.000/);
+  assert.doesNotMatch(card(sid), /✅/);
+  await click(BANK, press((await pick(BANK, sid, BUDI.id)).reply, 'Talangin').custom_id);
+  assert.match(card(sid), /✅/);
+  assert.match(flat((await newPrice(BANK, sid, '18k')).reply), /⚠️ Udah bayar tapi kurang: \*\*budi\*\* Rp 3\.000/);
+  await click(BANK, press((await pick(BANK, sid, BUDI.id)).reply, 'Talangin Rp 3.000').custom_id);
+  // Delivery on top is not covered: that part is asked for.
+  const row = await makeBill(sid, BANK, 20000);
+  assert.deepEqual([row.amount, row.paid], [2000, false]);
+  assert.equal(balance(BANK), -3000);
 });
 
 test('billed before it was settled: the bill asks for the rest, a proof or the opener closes it', async () => {
@@ -311,11 +341,11 @@ test('billed before it was settled: the bill asks for the rest, a proof or the o
     if (cover) {
       const panel = (await pick(BANK, sid, 'row0')).reply;
       assert.equal(press(panel, 'Tagih'), undefined);
-      await click(BANK, press(panel, 'talangin').custom_id);
-      assert.match(to(BUDI).at(-1).content, /ditalangin owner[^]*gak perlu transfer/);
+      await click(BANK, press(panel, 'Talangin').custom_id);
+      assert.match(to(BUDI).at(-1).content, /ditalangin owner dulu[^]*tagihan kamu berikutnya/);
     } else await proof(receipt(2000));
     assert.ok(db.getInvoice(N.getSession(sid).invoiceId).participants.every((p) => p.paid));
-    assert.equal(balance(BANK), 0);
+    assert.equal(balance(BANK), cover ? -2000 : 0);
     assert.doesNotMatch(flat((await click(BANK, `ntp|manage|${sid}`)).reply), /kurang/);
   }
 });

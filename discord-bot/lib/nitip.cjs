@@ -726,6 +726,13 @@ const askPrepay = (id, userId, amount, now = Date.now()) => updateSession(id, (s
   (s.prepay ||= {})[userId] = { ...(s.prepay[userId]?.paidAt ? { paidAt: s.prepay[userId].paidAt } : {}), at: now, amount };
   return {};
 });
+/** The opener covers this much for that person when the bill is made; 0 takes it back. It only holds while it is enough. */
+const setAdvance = (id, key, amount) => updateSession(id, (s) => {
+  if (s.status !== 'open' && s.status !== 'closed') return { error: 'Nitip ini udah gak jalan.' };
+  s.advance ||= {};
+  if (amount) s.advance[key] = amount; else delete s.advance[key];
+  return {};
+});
 /** The question is answered. `paidAt` keeps their money set aside for this order. */
 const markPrepaid = (id, userId, now = Date.now()) => updateSession(id, (s) => { (s.prepay ||= {})[userId] = { paidAt: now }; return {}; });
 
@@ -740,7 +747,8 @@ function prepayClaim(userId, now = Date.now()) {
 /**
  * What each order still needs on top of the deposit its owner has with the opener. balances[i] belongs
  * to orders[i]. Money set aside for another running nitip of the same opener (an older one, or one
- * they paid up front) does not count twice. Returns [{ sum, due, unpriced }].
+ * they paid up front) does not count twice. Returns [{ sum, due, gap, unpriced }]: gap is what is
+ * missing, due what still has to be paid: nothing when the opener covers it.
  */
 function dues(s, orders, balances, now = Date.now()) {
   const others = Object.values(readDB().sessions).filter((x) => x.id !== s.id && x.creator.id === s.creator.id && isLive(x, now));
@@ -750,7 +758,8 @@ function dues(s, orders, balances, now = Date.now()) {
       .reduce((t, x) => { const y = findOrder(x, o.key); return t + (y ? sum(linesOf(x, y)) : 0); }, 0);
     const left = balances[i] > 0 ? Math.max(0, balances[i] - reserved) : balances[i];
     const lines = linesOf(s, o);
-    return { sum: sum(lines), due: Math.max(0, sum(lines) - left), unpriced: unpriced(lines) };
+    const gap = Math.max(0, sum(lines) - left);
+    return { sum: sum(lines), due: gap && s.advance?.[o.key] >= gap ? 0 : gap, gap, unpriced: unpriced(lines) };
   });
 }
 
@@ -835,7 +844,7 @@ module.exports = {
   readMenus, getMenu, placeNames, menuGroups, menuToText, textToMenu, saveMenu,
   cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
   setPrice, followMenu, setMenuPrice, behindMenu,
-  askPrepay, markPrepaid, prepayClaim, dues,
+  setAdvance, askPrepay, markPrepaid, prepayClaim, dues,
   createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
   liveCards, replaceCard, forgetCard, setPingCard,
   linesFromForm, addLines, removeLine, lineTag, editStart, editLine, hasHistory, lastOrder, regulars, choices, orderedItems, replacementFor, swapItems, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, setReminder, staleReminders, clearReminder, closeDue, sellerRecap,

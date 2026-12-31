@@ -16,6 +16,7 @@ const depositCommands = [{ name: 'deposit', description: 'Titip duit di depan: t
 
 const id = (...parts) => PREFIX + parts.join('|');
 const rp = (n) => `${n < 0 ? '-' : ''}Rp ${Math.abs(Number(n) || 0).toLocaleString('id-ID')}`;
+const left = (n) => (n < 0 ? `kurang **${rp(-n)}**` : `sisa **${rp(n)}**`);
 const md = (s) => String(s || '').replace(/([\\*_~`|<>#[\]()])/g, '\\$1');
 const cut = (s, max) => { const c = [...String(s)]; return c.length > max ? `${c.slice(0, max - 1).join('')}…` : c.join(''); };
 const day = (ms) => new Date(ms).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta' });
@@ -28,14 +29,14 @@ function homePanel(user, note = '') {
   const { held, mine } = D.summary(user.id, user.username);
   const embed = new EmbedBuilder().setTitle('💰 Deposit').setDescription(cut([
     note,
-    `**Titipan orang di lo**\n${held.length ? held.map((a) => `${md(a.name)} · sisa **${rp(a.balance)}**`).join('\n') : 'Belum ada.'}`,
-    mine.length ? `**Titipan lo di orang**\n${mine.map((a) => `<@${a.ownerId}> · sisa **${rp(a.balance)}**`).join('\n')}` : '',
-    '-# Tiap lo bikin tagihan, saldonya langsung kepotong. Kalau kurang, yang ketagih cuma sisanya.',
+    `**Titipan orang di lo**\n${held.length ? held.map((a) => `${md(a.name)} · ${left(a.balance)}`).join('\n') : 'Belum ada.'}`,
+    mine.length ? `**Titipan lo di orang**\n${mine.map((a) => `<@${a.ownerId}> · ${left(a.balance)}`).join('\n')}` : '',
+    '-# Tiap lo bikin tagihan, saldonya langsung kepotong. Kalau kurang, yang ketagih cuma sisanya. Kalau minus, kurangannya ikut ke tagihan berikutnya.',
   ].filter(Boolean).join('\n\n'), 4000));
   const rows = [];
   if (held.length) {
     rows.push(row(new StringSelectMenuBuilder().setCustomId(id('pick')).setPlaceholder('Lihat riwayat atau ubah saldo')
-      .addOptions(held.slice(0, 25).map((a) => ({ label: cut(a.name, 100), description: `Sisa ${rp(a.balance)}`, value: a.id })))));
+      .addOptions(held.slice(0, 25).map((a) => ({ label: cut(a.name, 100), description: a.balance < 0 ? `Kurang ${rp(-a.balance)}` : `Sisa ${rp(a.balance)}`, value: a.id })))));
   }
   rows.push(row(button(id('new'), 'Isi deposit', ButtonStyle.Primary)));
   return panel(embed, rows);
@@ -44,11 +45,11 @@ function homePanel(user, note = '') {
 function accountPanel(user, accountId, note = '') {
   const v = D.view(user.id, accountId);
   if (!v) return homePanel(user, 'Depositnya udah gak ada.');
-  const lines = v.history.slice(0, HISTORY).map((h) => `${day(h.at)} · ${h.amount > 0 ? '+' : ''}${rp(h.amount)} · ${h.title ? md(h.title) : h.gift ? 'lo talangin' : h.amount > 0 ? 'deposit masuk' : 'diambil'}`);
+  const lines = v.history.slice(0, HISTORY).map((h) => `${day(h.at)} · ${h.amount > 0 ? '+' : ''}${rp(h.amount)} · ${h.carried ? `kurangan ditagih di ${md(h.title)}` : h.title ? md(h.title) : h.amount > 0 ? 'deposit masuk' : 'diambil'}`);
   const more = v.history.length - lines.length;
   const embed = new EmbedBuilder().setTitle(cut(`💰 Deposit ${v.account.name}`, 256)).setDescription(cut([
     note,
-    `Sisa saldo **${rp(v.balance)}**${v.balance < 0 ? ', jadi dia masih kurang segitu' : ''}`,
+    v.balance < 0 ? `Masih kurang **${rp(-v.balance)}**. Otomatis ikut ke tagihan berikutnya, atau kepotong pas dia deposit lagi.` : `Sisa saldo **${rp(v.balance)}**`,
     lines.join('\n') + (more > 0 ? `\n-# dan ${more} lagi sebelumnya` : ''),
     v.open.count ? `Tagihan lama yang belum dibayar: ${v.open.count}, total ${rp(v.open.total)}` : '',
   ].filter(Boolean).join('\n\n'), 4000));
@@ -99,7 +100,7 @@ function readPerson(interaction, { typedWins = false } = {}) {
 
 const depositInText = (interaction, amount, balance) => {
   const holder = md(interaction.member?.displayName || interaction.user.username);
-  return `💰 **Deposit masuk**\n\nDeposit kamu di **${holder}** nambah ${rp(amount)}, saldonya sekarang **${rp(balance)}**.\nTagihan berikutnya dari ${holder} otomatis kepotong dari sini.`;
+  return `💰 **Deposit masuk**\n\nDeposit kamu di **${holder}** nambah ${rp(amount)}${balance < amount ? `, kepotong kurangan sebelumnya ${rp(amount - balance)}` : ''}, saldonya sekarang **${rp(balance)}**.\nTagihan berikutnya dari ${holder} otomatis kepotong dari sini.`;
 };
 
 /** Tell the person whose money it is. Never throws: a closed DM must not undo a saved deposit. */
@@ -187,7 +188,8 @@ async function handleDepositInteraction(interaction) {
 
 /** What happened to a new bill's rows, for the person who made it. */
 const depositLines = (results) => (results || []).map((r) => (r.paid
-  ? `\n💰 ${md(r.username)} kepotong ${rp(r.amount)} dari deposit, sisa ${rp(r.balance)}.`
+  ? `\n💰 ${md(r.username)} kepotong ${rp(r.amount)} dari deposit, ${r.balance < 0 ? `kurang ${rp(-r.balance)} yang lo talangin. Otomatis masuk tagihan dia berikutnya.` : `sisa ${rp(r.balance)}.`}`
+  : r.carried ? `\n➕ ${md(r.username)} ketagih ${rp(r.amount)}, udah termasuk kurangan sebelumnya ${rp(r.carried)}.`
   : r.split ? `\n💰 ${md(r.username)} kepotong ${rp(r.covered)} dari deposit, kurangnya **${rp(r.amount)}** ketagih.`
   : `\n💰 Deposit ${md(r.username)} tinggal ${rp(r.balance)}, gak cukup buat ${rp(r.amount)}. Belum kepotong.`)).join('');
 

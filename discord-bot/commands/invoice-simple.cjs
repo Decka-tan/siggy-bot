@@ -272,9 +272,9 @@ async function processInvoiceCreateModal(interaction) {
 /**
  * Create an invoice and post its card in a channel, for callers that have no /invoice-create form
  * to answer (nitip). Throws when the card can't be posted, and then leaves no invoice behind.
- * Returns { invoice, rewards, deposits }.
+ * advances = shortfalls the creator covers (utils/deposit-db.cjs). Returns { invoice, rewards, deposits }.
  */
-async function createAndPostInvoice({ guild, channelId, creator, title, date, participants }) {
+async function createAndPostInvoice({ guild, channelId, creator, title, date, participants, advances = [] }) {
   // Reach the channel first: nothing has been written if this fails.
   const channel = await guild.channels.fetch(channelId);
   const { id } = createInvoice(guild.id, channelId, creator, title, date);
@@ -296,8 +296,8 @@ async function createAndPostInvoice({ guild, channelId, creator, title, date, pa
   try {
     rewards = require('../utils/gif-collection.cjs').applyLunchRewards(invoice);
   } catch (e) { console.error(`[Invoice] GIF reward on ${id} failed:`, e.message); }
-  deposits = payFromDeposits(invoice);
-  if (rewards.length || deposits.some((d) => d.paid || d.split)) {
+  deposits = payFromDeposits(invoice, null, advances);
+  if (rewards.length || deposits.some((d) => d.paid || d.split || d.carried)) {
     try { await channel.messages.edit(invoice.messageId, { embeds: [renderInvoiceEmbed(invoice)] }); }
     catch (e) { console.error(`[Invoice] card of ${id} not updated:`, e.message); }
   }
@@ -308,13 +308,16 @@ async function createAndPostInvoice({ guild, channelId, creator, title, date, pa
 
 /**
  * Pay a bill's open rows from deposits its creator holds (utils/deposit-db.cjs), after the free
- * lunches so those are not charged. One that is too small pays its part. Updates `invoice` too. Never throws: without it the row just
- * stays unpaid.
+ * lunches so those are not charged. One that is too small pays its part, and what someone still owed
+ * is added. Updates `invoice` too. Never throws: without it the row just stays unpaid.
  */
-function payFromDeposits(invoice, indexes = null) {
+function payFromDeposits(invoice, indexes = null, advances = []) {
   try {
-    const results = require('../utils/deposit-db.cjs').applyDeposits(invoice.id, indexes, { split: true });
-    if (results.some((r) => r.paid || r.split)) invoice.participants = getInvoice(invoice.id).participants;
+    const results = require('../utils/deposit-db.cjs').applyDeposits(invoice.id, indexes, { fresh: true, advances });
+    if (results.some((r) => r.paid || r.split || r.carried)) {
+      const { participants, totalAmount } = getInvoice(invoice.id);
+      Object.assign(invoice, { participants, totalAmount });
+    }
     return results;
   } catch (e) {
     console.error(`[Invoice] deposit on ${invoice.id} failed:`, e.message);

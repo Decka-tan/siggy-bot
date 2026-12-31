@@ -105,7 +105,7 @@ test('a split row that goes to someone else goes there whole, and the deposit co
   assert.deepEqual(said.components[0].toJSON().components[0].options.map((o) => o.label), ['citra - Rp 17.000']);
 });
 
-test('the owner covers the rest: paid, no money came in, once', async () => {
+test('the owner covers the rest: this bill is paid, the next one asks for it', async () => {
   D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 16000);
   const { invoice } = await bill([row(ANI, 17000)]);
   assert.equal(D.coverRest(BUDI.id, invoice.id, 0, 1000), null);
@@ -113,9 +113,79 @@ test('the owner covers the rest: paid, no money came in, once', async () => {
   assert.equal(D.coverRest(OWNER.id, invoice.id, 0, 1000).amount, 1000);
   assert.equal(D.coverRest(OWNER.id, invoice.id, 0, 1000), null);
   assert.ok(db.getInvoice(invoice.id).participants.every((p) => p.paid));
-  assert.equal(bal(OWNER, 'ani'), 0);
+  assert.equal(bal(OWNER, 'ani'), -1000);
   assert.equal(D.movedBetween(db.readDB(), OWNER.id, 0, Date.now() + 1), 16000);
-  assert.equal(D.entriesOf(OWNER.id).length, 1);
+  const acc = D.summary(OWNER.id, 'owner').held[0];
+  assert.match(flat(cmd.accountPanel(OWNER, acc.id)), /Masih kurang \*\*Rp 1\.000\*\*[^]*tagihan berikutnya/);
+
+  dms = [];
+  const next = await bill([row(ANI, 15000), row(BUDI, 5000)], OWNER, 'Besok');
+  const saved = db.getInvoice(next.invoice.id);
+  assert.deepEqual(saved.participants.map((p) => [p.amount, p.paid]), [[16000, false], [5000, false]]);
+  assert.equal(saved.totalAmount, 21000);
+  assert.match(saved.participants[0].notes, /kurangan sebelumnya 1\.000/);
+  assert.match(flat(edits.get(saved.messageId)), /ani\*\* · Rp 16\.000[^]*kurangan sebelumnya 1\.000[^]*Rp 21\.000/);
+  assert.match(cmd.depositLines(next.deposits), /ani ketagih Rp 16\.000, udah termasuk kurangan sebelumnya Rp 1\.000/);
+  const dm = Object.fromEntries(dms)[ANI.id];
+  assert.match(dm, /Jumlah: Rp 16\.000\n➕ Udah termasuk kurangan kamu sebelumnya: Rp 1\.000[^]*Silakan lunasi/);
+  assert.doesNotMatch(dm, /gak cukup/);
+  assert.equal(bal(OWNER, 'ani'), 0);
+  assert.match(flat(cmd.accountPanel(OWNER, acc.id)), /\+Rp 1\.000 · kurangan ditagih di Besok/);
+  // Asked for once, and back on them when that bill goes.
+  const third = await bill([row(ANI, 7000)]);
+  assert.equal(db.getInvoice(third.invoice.id).participants[0].amount, 7000);
+  db.deleteInvoice(next.invoice.id);
+  assert.equal(bal(OWNER, 'ani'), -1000);
+  assert.match(cancelledText(dm), /pindah ke tagihan kamu berikutnya: Rp 1\.000/);
+});
+
+/** ani owes the owner 1.000 from a bill that was covered. */
+const owing = async () => {
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 16000);
+  const { invoice } = await bill([row(ANI, 17000)]);
+  D.coverRest(OWNER.id, invoice.id, 0, 1000);
+  dms = [];
+};
+
+test('a deposit makes up for what was covered first, then pays bills', async () => {
+  await owing();
+  const acc = D.summary(OWNER.id, 'owner').held[0];
+  await act(OWNER, `dep|addform|${acc.id}`, { fields: { amount: '20k' } });
+  assert.match(dms.at(-1)[1], /nambah Rp 20\.000, kepotong kurangan sebelumnya Rp 1\.000, saldonya sekarang \*\*Rp 19\.000/);
+  const { invoice } = await bill([row(ANI, 15000)]);
+  assert.deepEqual(db.getInvoice(invoice.id).participants.map((p) => [p.amount, p.paid]), [[15000, true]]);
+  assert.equal(bal(OWNER, 'ani'), 4000);
+});
+
+test('what was owed also lands on people added later, never on somebody else', async () => {
+  await owing();
+  const { invoice } = await bill([row(BUDI, 5000)]);
+  await simple.handleAddPeopleSubmit({
+    customId: `add_people_modal_${invoice.id}`, user: OWNER, client, guild, deferReply: async () => {}, editReply: async () => {},
+    fields: { getTextInputValue: (k) => ({ user_mentions: `<@${ANI.id}>`, amount: '7k', notes: 'es teh' })[k] },
+  });
+  assert.deepEqual(db.getInvoice(invoice.id).participants.map((p) => [p.amount, p.notes]), [[5000, undefined], [8000, 'es teh + kurangan sebelumnya 1.000']]);
+  // The row turns out to be citra's: ani's 1.000 stays ani's.
+  db.editParticipant(invoice.id, 1, { username: 'citra', amount: 8000 });
+  const inv = db.getInvoice(invoice.id);
+  assert.deepEqual([inv.participants[1].amount, inv.participants[1].notes, inv.totalAmount], [7000, 'es teh', 12000]);
+  assert.equal(bal(OWNER, 'ani'), -1000);
+  const other = await bill([row(ANI, 9000)], BUDI); // somebody else's bill
+  assert.equal(db.getInvoice(other.invoice.id).participants[0].amount, 9000);
+});
+
+test('money that never came: only bills paid with it open again', async () => {
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 16000, Date.now(), ['img:a']);
+  const a = await bill([row(ANI, 17000)]);
+  D.addEntry(OWNER.id, { userId: ANI.id, name: 'ani' }, 10000, Date.now(), ['img:b']);
+  const b = await bill([row(ANI, 10000)]);
+  D.coverRest(OWNER.id, a.invoice.id, 0, 1000); // the last thing that happened, and not img:b's doing
+  assert.equal(bal(OWNER, 'ani'), -1000);
+  const r = D.dropEntry(OWNER.id, 'img:b');
+  assert.deepEqual(r.reopened.map((x) => x.amount), [10000]);
+  assert.equal(r.balance, -1000);
+  assert.equal(db.getInvoice(b.invoice.id).participants[0].paid, false);
+  assert.ok(db.getInvoice(a.invoice.id).participants.every((p) => p.paid));
 });
 
 test('two rows on one bill never take more than the balance', async () => {
