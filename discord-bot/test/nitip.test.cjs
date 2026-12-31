@@ -700,3 +700,90 @@ test('a card left open for hours stops following the chat', async () => {
   talk(9); await nitip.tick(w.client);
   assert.equal(cardsSent().length, 0);
 });
+
+const PADANG = '# Nasi\nNasi Putih 6k\nNasi Kikil 22k\nNasi Ayam 17k\n? Kuah: Banyak, Dikit';
+const padang = () => { N.saveMenu('Padang', N.textToMenu(PADANG).menu); return open(['Padang', 'Warung']); };
+const has = (sid, key) => N.findOrder(N.getSession(sid), key).lines.map((l) => `${N.lineText(l)} ${l.price}`);
+
+test('extras in the note are counted all the way to the bill', async () => {
+  const { sid } = await padang();
+  const a = await order(ANI, sid, 0, { m0: ['Nasi Kikil'], o0: ['Banyak'], text: '+5k perkedel' });
+  assert.match(textOf(a.replies[0]), /Total \*\*Rp 27\.000/);
+  assert.deepEqual(has(sid, ANI.id), ['Nasi Kikil (Banyak) 22000', '+ Perkedel 5000']);
+  // One note over two dishes: the extra counts once.
+  await order(BUDI, sid, 0, { m0: ['Nasi Ayam', 'Nasi Kikil'], o0: [], text: 'pedes, tambah nasi' });
+  assert.deepEqual(has(sid, BUDI.id), ['Nasi Ayam (pedes) 17000', 'Nasi Kikil (pedes) 22000', '+ Nasi Putih 6000']);
+  assert.match(textOf(cards.get('700')), /\*\*27k\*\* Nasi Kikil \\\(Banyak\\\) \+ Perkedel/);
+  assert.doesNotMatch(textOf(cards.get('700')), /Belum kehitung/);
+  // The seller hears which dish it goes on when there is just one.
+  const recap = N.sellerRecap(N.getSession(sid))[0];
+  assert.deepEqual(recap.text.split('\n\n').sort(), ['1x + Nasi Putih', '1x Nasi Ayam (pedes)', '1x Nasi Kikil (pedes)', '1x Nasi Kikil Banyak + Perkedel']);
+  assert.equal(recap.total, 72000);
+
+  await act(OWNER, `ntp|close|${sid}`, { from: 'panel' });
+  const people = (await act(OWNER, `ntp|billform|${sid}`, { from: 'panel' })).modal.components[1].component.value;
+  assert.match(people, /^ani 27k Nasi Kikil \(Banyak\) \+ Perkedel\nbudi 45k /);
+  await act(OWNER, `ntp|bill|${sid}`, { from: 'panel', fields: { title: 'Padang', people, extra: '' } });
+  assert.deepEqual(Object.values(invoiceDb.readDB().invoices)[0].participants.map((p) => p.amount), [27000, 45000]);
+
+  // The next day the price is known.
+  const next = await open(['Padang']);
+  await order(ANI, next.sid, 0, { m0: ['Nasi Ayam'], o0: [], text: 'nambah perkedel' });
+  assert.deepEqual(has(next.sid, ANI.id), ['Nasi Ayam 17000', '+ Perkedel 5000']);
+});
+
+test('an extra nobody knows the price of: shown, priced once by the opener, counted for everyone', async () => {
+  const { sid } = await padang();
+  const a = await order(ANI, sid, 0, { m0: ['Nasi Ayam'], o0: [], text: 'pedes, tambah telor' });
+  assert.match(textOf(a.replies[0]), /Belum kehitung: tambah telor/);
+  await order(BUDI, sid, 0, { m0: ['Nasi Ayam', 'Nasi Kikil'], o0: [], text: 'tambah telor' });
+  await order(OWNER, sid, 0, { m0: ['Nasi Ayam'], o0: [], text: 'tambah kerupuk' });
+  await act(OWNER, `ntp|close|${sid}`, { from: 'panel' });
+  const card = cards.get('700');
+  assert.match(textOf(card), /Belum kehitung: ani, budi \\\(tambah telor\\\), owner \\\(tambah kerupuk\\\)/);
+  const btn = buttonsOf(card).find((b) => b.label === 'Hitung tambahan');
+  assert.match((await act(ANI, btn.custom_id)).replies[0].content, /Ini cuma buat/);
+  const form = (await act(OWNER, btn.custom_id)).modal;
+  assert.deepEqual(form.components.map((c) => c.label), ['tambah telor: ani, budi', 'tambah kerupuk: owner']);
+  const [telor, kerupuk] = form.components.map((c) => c.component.custom_id);
+  assert.match((await act(OWNER, form.custom_id, { fields: { [telor]: 'lima', [kerupuk]: '' } })).replies[0].content, /gak kebaca/);
+  const done = await act(OWNER, form.custom_id, { fields: { [telor]: '5k', [kerupuk]: '0' } });
+  assert.match(textOf(done.replies[0]), /Total Rp 73\.000 jadi Rp 83\.000/);
+  assert.deepEqual(has(sid, ANI.id), ['Nasi Ayam (pedes) 17000', '+ Telor 5000']);
+  assert.deepEqual(has(sid, BUDI.id), ['Nasi Ayam 17000', 'Nasi Kikil 22000', '+ Telor 5000']);
+  assert.deepEqual(has(sid, OWNER.id), ['Nasi Ayam (tambah kerupuk) 17000']);
+  assert.doesNotMatch(textOf(cards.get('700')), /Belum kehitung/);
+  // The same form sent again adds nothing.
+  assert.match((await act(OWNER, form.custom_id, { fields: { [telor]: '5k', [kerupuk]: '0' } })).replies[0].content, /udah berubah/);
+  assert.equal(N.total(N.getSession(sid)), 83000);
+});
+
+test('an order from before extras were read: saving the form or the price form counts it', async () => {
+  const { sid } = await padang();
+  const old = (note) => N.updateSession(sid, (s) => { s.orders = [{ key: ANI.id, userId: ANI.id, name: 'ani', lines: [{ place: 'Padang', name: 'Nasi Kikil', price: 22000, qty: 1, opts: [], note }] }]; return {}; });
+  old('+5k perkedel');
+  const [x] = N.uncounted(N.getSession(sid));
+  assert.deepEqual([x.text, x.price], ['+5k perkedel', 5000]);
+  const form = (await act(ANI, `ntp|change|${sid}`)).modal;
+  await act(ANI, form.custom_id, { fields: { m0: ['Nasi Kikil'], o0: [], text: '+5k perkedel' } });
+  assert.deepEqual(has(sid, ANI.id), ['Nasi Kikil 22000', '+ Perkedel 5000']);
+  old('tambah nasi sama perkedel');
+  const list = N.uncounted(N.getSession(sid));
+  assert.deepEqual(list.map((y) => [y.text, y.price]), [['tambah Nasi Putih', 6000], ['tambah perkedel', null]]);
+  N.countExtras(sid, OWNER.id, { [list[0].id]: 6000, [list[1].id]: 5000 });
+  assert.deepEqual(has(sid, ANI.id), ['Nasi Kikil 22000', '+ Nasi Putih 6000', '+ Perkedel 5000']);
+  assert.deepEqual(N.uncounted(N.getSession(sid)), []);
+});
+
+test('typed orders: several prices in one line are several orders, a name with a plus is not', async () => {
+  const { sid } = await padang();
+  await order(ANI, sid, 1, { text: 'nasi ayam 17k, pedes, perkedel 5k\nbakso + tahu 20k\nsoto, gak pake kol 15k' });
+  assert.deepEqual(has(sid, ANI.id), ['nasi ayam (pedes) 17000', 'perkedel 5000', 'bakso + tahu 20000', 'soto, gak pake kol 15000']);
+  await order(BUDI, sid, 0, { m0: [], o0: [], text: '+5k perkedel' });
+  assert.deepEqual(has(sid, BUDI.id), ['+ Perkedel 5000']);
+  await order(BUDI, sid, 0, { m0: [], o0: [], text: 'tambah kerupuk' });
+  assert.deepEqual(has(sid, BUDI.id), ['+ Perkedel 5000', '+ kerupuk null']);
+  // An extra can be changed like any other line, and repeated.
+  await act(BUDI, `ntp|editsave|${sid}|${BUDI.id}|0|${N.lineTag(N.findOrder(N.getSession(sid), BUDI.id).lines[0])}`, { fields: { m0: [], o0: [], text: '+ Perkedel 6k' }, from: 'panel' });
+  assert.equal(has(sid, BUDI.id)[0], '+ Perkedel 6000');
+});

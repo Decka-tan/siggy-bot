@@ -71,13 +71,16 @@ const md = (s) => String(s).replace(/([\\*_~|>#[\]()])/g, '\\$1');
 const who = (o) => (o.userId && !o.byName ? `<@${o.userId}>` : `**${md(o.name)}**`);
 const problem = (msg) => ({ content: msg, embeds: [], components: [], ephemeral: true, allowedMentions: { parse: [] } });
 
+/** "Nay (+5k perkedel), Budi (tambah telor)": extras that are in no total yet. */
+const uncountedText = (list) => list.map((x) => `${x.who.join(', ')} (${x.text})`).join(', ');
+
 // ---------- public card ----------
 function orderLines(orders, budget, covered) {
   const out = [];
   let used = 0;
   for (const o of orders) {
     const price = N.unpriced(o.lines) ? 'harga nyusul' : N.short(N.sum(o.lines));
-    const l = `${who(o)} **${price}**${covered.has(o.key) ? ' ✅' : ''} ${md(o.lines.map(N.lineText).join(', '))}`;
+    const l = `${who(o)} **${price}**${covered.has(o.key) ? ' ✅' : ''} ${md(N.linesText(o.lines))}`;
     if (used + l.length > budget) { out.push(`dan ${orders.length - out.length} orang lagi, lengkapnya di **Atur**`); break; }
     out.push(l);
     used += l.length + 1;
@@ -116,6 +119,7 @@ function cardComponents(s) {
   const all = N.people(s);
   const open = s.status === 'open';
   // On a bill the ticks are the bill's own business.
+  const loose = open || s.status === 'closed' ? N.uncounted(s) : [];
   const covered = open || s.status === 'closed' ? require('./prepay.cjs').coveredKeys(s) : new Set();
   const box = new ContainerBuilder().setAccentColor(COLOR[s.status]);
   box.addMediaGalleryComponents(new MediaGalleryBuilder().addItems((i) => i.setURL(bannerUrl(s.status)).setDescription(BANNER[s.status])));
@@ -138,7 +142,7 @@ function cardComponents(s) {
     if (all.length) {
       const missing = all.filter((o) => N.unpriced(o.lines)).length;
       box.addSeparatorComponents(line());
-      box.addTextDisplayComponents(text(`**${all.length} orang, ${N.rp(N.total(s))}**${missing ? `\n-# ${missing} orang harganya nyusul` : ''}${covered.size ? `\n-# ✅ ${covered.size} orang udah kebayar` : ''}`));
+      box.addTextDisplayComponents(text(`**${all.length} orang, ${N.rp(N.total(s))}**${missing ? `\n-# ${missing} orang harganya nyusul` : ''}${covered.size ? `\n-# ✅ ${covered.size} orang udah kebayar` : ''}${loose.length ? `\n-# ⚠️ Belum kehitung: ${N.cut(md(uncountedText(loose)), 300)}` : ''}`));
     }
   }
 
@@ -152,6 +156,7 @@ function cardComponents(s) {
       button(id('recap', s.id), 'Copy recap', ButtonStyle.Secondary, '📋'),
     ));
     buttons.push(button(id('soldform', s.id), 'Ada yang habis', ButtonStyle.Secondary, '🚫'));
+    if (loose.length) buttons.unshift(button(id('extraform', s.id), 'Hitung tambahan', ButtonStyle.Primary, '➕'));
   }
   if ((open || s.status === 'closed') && all.some((o) => o.userId && o.userId !== s.creator.id)) buttons.push(button(id('prepay', s.id), 'Bayar duluan', ButtonStyle.Secondary, '💸'));
   const bill = s.status === 'billed' && billUrl(s);
@@ -302,8 +307,8 @@ function orderModal(s, place, targetKey) {
       .addOptions(o.choices.map((c) => ({ label: N.cut(c, 100), value: N.cut(c, 100) }))))));
 
   modal.addLabelComponents(groups.length
-    ? label('Catatan', 'Gak ada di menu? Tulis di sini aja: es teh 5k')
-      .setTextInputComponent(input('text').setRequired(false).setMaxLength(200).setPlaceholder('Gak pake sayur'))
+    ? label('Catatan', 'Nambah, atau gak ada di menu? Tulis aja: tambah nasi, perkedel 5k')
+      .setTextInputComponent(input('text').setRequired(false).setMaxLength(200).setPlaceholder('Gak pake sayur, perkedel 5k'))
     : label('Mau pesen apa?', 'Satu baris satu pesenan. Harganya boleh nyusul')
       .setTextInputComponent(input('text', TextInputStyle.Paragraph).setRequired(true).setMaxLength(400).setPlaceholder('Nasi ayam 18k\nEs teh 5k')));
   return modal;
@@ -326,7 +331,7 @@ function editModal(s, order, index) {
     { label: N.cut(c, 100), value: N.cut(c, 100), default: l.opts.includes(c) }))))));
   const box = input('text').setRequired(!groups.length).setMaxLength(200);
   if (start.text) box.setValue(N.cut(start.text, 200));
-  modal.addLabelComponents((groups.length ? label('Catatan', 'Gak ada di menu? Tulis di sini aja: es teh 5k') : label('Pesenannya', 'Nama sama harga: es teh 5k')).setTextInputComponent(box));
+  modal.addLabelComponents((groups.length ? label('Catatan', 'Nambah, atau gak ada di menu? Tulis aja: tambah nasi, perkedel 5k') : label('Pesenannya', 'Nama sama harga: es teh 5k')).setTextInputComponent(box));
   return modal;
 }
 
@@ -359,11 +364,12 @@ function billModal(s) {
   const title = N.activePlaces(s).filter((p) => names.some((o) => o.lines.some((l) => l.place === p.name))).map((p) => p.name).join(' + ');
   let body = s.draft?.people || N.billText(names);
   if (body.length > 3900) body = body.split('\n').map((l) => N.cut(l, Math.floor(3900 / names.length) - 1)).join('\n');
+  const loose = N.uncounted(s);
   const extra = input('extra').setRequired(false).setMaxLength(12).setPlaceholder('10k');
   if (s.draft?.extra) extra.setValue(s.draft.extra);
   return new ModalBuilder().setCustomId(id('bill', s.id)).setTitle('Jadiin tagihan').addLabelComponents(
     label('Judul').setTextInputComponent(input('title').setRequired(true).setMaxLength(100).setValue(N.cut(s.draft?.title || title || 'Makan siang', 100))),
-    label('Orang dan harganya', 'Betulin kalau harganya beda. Tanda ? wajib diganti harga')
+    label('Orang dan harganya', loose.length ? `Belum kehitung: ${uncountedText(loose)}` : 'Betulin kalau harganya beda. Tanda ? wajib diganti harga')
       .setTextInputComponent(input('people', TextInputStyle.Paragraph).setRequired(true).setMaxLength(4000).setValue(body)),
     label('Ongkir atau parkir', 'Dibagi rata ke semua orang di atas').setTextInputComponent(extra),
   );
@@ -386,7 +392,7 @@ function soldOutModal(s, place) {
       .setTextInputComponent(input('text').setRequired(false).setMaxLength(100).setPlaceholder('Ayam bakar 18k')),
     label('Buat siapa?', 'Kosongin = semua yang mesen itu').setStringSelectMenuComponent(
       new StringSelectMenuBuilder().setCustomId('who').setPlaceholder('Semua yang mesen').setRequired(false).setMinValues(0).setMaxValues(who.length)
-        .addOptions(who.map((o) => ({ label: N.cut(o.name, 100), value: o.key, description: N.cut(o.lines.filter((l) => l.place === place.name).map(N.lineText).join(', '), 100) })))),
+        .addOptions(who.map((o) => ({ label: N.cut(o.name, 100), value: o.key, description: N.cut(N.linesText(o.lines.filter((l) => l.place === place.name)), 100) })))),
   );
   return modal;
 }
@@ -404,6 +410,15 @@ function priceModal(s, place) {
       new StringSelectMenuBuilder().setCustomId('items').setPlaceholder('Pilih menunya').setRequired(true).setMinValues(1).setMaxValues(items.length).addOptions(items)),
     label('Harga barunya', 'Per porsi').setTextInputComponent(input('amount').setRequired(true).setMaxLength(20).setPlaceholder('17k')),
   );
+}
+
+/** One price box per extra that is in no total yet, filled in with what the person typed. */
+function extrasModal(s, list) {
+  return new ModalBuilder().setCustomId(id('extras', s.id)).setTitle('Hitung tambahan').addLabelComponents(...list.slice(0, 5).map((x) => {
+    const box = input(`x${x.id}`).setRequired(false).setMaxLength(12).setPlaceholder('5k');
+    if (x.price) box.setValue(N.short(x.price));
+    return label(`${x.text}: ${x.who.join(', ')}`, `${x.place}. Harga per orang, 0 = gratis, kosongin = nanti`).setTextInputComponent(box);
+  }));
 }
 
 function menuModal(place) {
@@ -425,11 +440,13 @@ function orderPanel(s, key, actorId, note) {
   const lines = order ? N.linesOf(s, order) : [];
   const mine = key === actorId;
   const locked = N.mayEdit(s, actorId, key);
+  const loose = N.uncounted(s).filter((x) => x.keys.includes(key));
   const embed = new EmbedBuilder().setColor(YELLOW).setTitle(mine ? 'Pesenan lo' : N.cut(`Pesenan ${order?.name || 'orang'}`, 256));
   embed.setDescription(N.cut([
     note,
     lines.map((l) => `**${l.price == null ? 'harga nyusul' : N.short(l.price * l.qty)}** ${md(N.lineText(l))}`).join('\n') || 'Masih kosong.',
     lines.length > 1 ? `Total **${N.rp(N.sum(lines))}**` : null,
+    loose.length ? `⚠️ Belum kehitung: ${md(loose.map((x) => x.text).join(', '))}\nTau harganya? Klik **Ubah pesenan**, tulis kayak gini: \`perkedel 5k\`` : null,
     locked,
   ].filter(Boolean).join('\n\n'), 4000));
 
@@ -460,6 +477,7 @@ function managePanel(s, note) {
   const all = N.people(s);
   const list = N.shoppingText(s);
   const missing = all.filter((o) => N.unpriced(o.lines));
+  const loose = s.status === 'open' || s.status === 'closed' ? N.uncounted(s) : [];
   const short = require('./prepay.cjs').shorts(s).slice(0, N.SELECT_MAX);
   const named = (list) => list.map((p) => `**${md(p.name)}** ${N.rp(p.due)}`).join(', ');
   const [open, lent] = [short.filter((p) => !p.covered), short.filter((p) => p.covered)];
@@ -469,6 +487,7 @@ function managePanel(s, note) {
       note,
       list ? `\`\`\`\n${N.cut(list, 3000)}\n\`\`\`` : null,
       missing.length ? `Harganya belum ada: ${missing.map(who).join(', ')}` : null,
+      loose.length ? `⚠️ Belum kehitung: ${N.cut(md(uncountedText(loose)), 500)}` : null,
       open.length ? N.cut(`⚠️ Udah bayar tapi kurang: ${named(open)}`, 400) : null,
       lent.length ? N.cut(`🤝 Lo talangin dulu, masuk ke tagihan mereka berikutnya: ${named(lent)}`, 400) : null,
     ].filter(Boolean).join('\n\n') || 'Pesenan orang bakal kejumlah di sini, tinggal dibaca pas mesen.', 4000));
@@ -477,6 +496,7 @@ function managePanel(s, note) {
   if (all.length && s.status !== 'cancelled') {
     const tools = [button(id('recap', s.id), 'Copy recap', ButtonStyle.Secondary, '📋')];
     if (s.status !== 'billed') tools.push(button(id('soldform', s.id), 'Ada yang habis', ButtonStyle.Secondary, '🚫'), button(id('priceform', s.id), 'Harga berubah', ButtonStyle.Secondary, '🏷️'));
+    if (loose.length) tools.unshift(button(id('extraform', s.id), 'Hitung tambahan', ButtonStyle.Primary, '➕'));
     rows.push(row(...tools));
   }
   if (short.length) {
@@ -539,7 +559,7 @@ function peoplePanel(s) {
   const had = N.people(s);
   const taken = (p) => p.userId === s.creator.id || had.some((o) => (p.userId ? o.userId === p.userId : o.name.toLowerCase() === p.name.toLowerCase()));
   const past = N.choices(Object.values(readDB().invoices), s.guildId, getDiscordIdByName).filter((p) => !taken(p));
-  const option = (name, value, lines) => ({ label: N.cut(name, 100), value: N.cut(value, 100), ...(lines.length ? { description: N.cut(lines.map(N.lineText).join(', '), 100) } : {}) });
+  const option = (name, value, lines) => ({ label: N.cut(name, 100), value: N.cut(value, 100), ...(lines.length ? { description: N.cut(N.linesText(lines), 100) } : {}) });
 
   const rows = [];
   if (past.length) {
@@ -611,6 +631,23 @@ function submitPrice(interaction, s, [index]) {
   const menu = !old.length ? '' : mayEditMenu(interaction) ? (N.setMenuPrice(place.name, names, price), '\nHarga di menunya ikut diganti.')
     : '\n⚠️ Menunya masih harga lama, minta admin server ganti lewat `/nitip-menu`.';
   return Promise.resolve(show(interaction, managePanel(r.session, priceNote(r, `**${md(r.items.join(', '))}** jadi ${N.short(price)}`) + menu)))
+    .then(() => refreshCard(interaction.client, s.id));
+}
+
+function submitExtras(interaction, s) {
+  const { parseAmount } = require('../utils/amount-parse.cjs');
+  const prices = {};
+  for (const field of interaction.fields.fields.keys()) {
+    const raw = (interaction.fields.getTextInputValue(field) || '').trim();
+    if (!raw) continue;
+    const price = /^0+$/.test(raw) ? 0 : parseAmount(raw);
+    if (price == null || (price && price < N.MIN_PRICE)) return refuse(interaction, `Harga \`${N.cut(N.clean(raw), 20)}\` gak kebaca, belum ada yang berubah. Contoh: 5k`);
+    prices[field.slice(1)] = price;
+  }
+  const r = N.countExtras(s.id, interaction.user.id, prices);
+  if (r.error) return refuse(interaction, r.error);
+  const what = r.done.map((x) => `**${md(x.text)}** ${prices[x.id] ? N.short(prices[x.id]) : 'gratis'} (${md(x.who.join(', '))})`).join(', ');
+  return Promise.resolve(show(interaction, managePanel(r.session, `Kehitung: ${N.cut(what, 1000)}.\nTotal ${N.rp(r.before)}${r.before === r.after ? ', tetep' : ` jadi ${N.rp(r.after)}`}.`)))
     .then(() => refreshCard(interaction.client, s.id));
 }
 
@@ -789,7 +826,7 @@ async function handleNitipInteraction(interaction) {
         return show(interaction, {
           content: '', ephemeral: true, embeds: [new EmbedBuilder().setColor(YELLOW).setTitle('Ubah pesenan siapa?')],
           components: [row(new StringSelectMenuBuilder().setCustomId(id('pickhad', s.id)).setPlaceholder('Pilih orangnya')
-            .addOptions(had.slice(0, N.SELECT_MAX).map((o) => ({ label: N.cut(o.name, 100), value: o.key, description: N.cut(o.lines.map(N.lineText).join(', '), 100) }))))],
+            .addOptions(had.slice(0, N.SELECT_MAX).map((o) => ({ label: N.cut(o.name, 100), value: o.key, description: N.cut(N.linesText(o.lines), 100) }))))],
         });
       }
       const order = N.findOrder(s, me);
@@ -870,6 +907,12 @@ async function handleNitipInteraction(interaction) {
       });
     }
     case 'price': return submitPrice(interaction, s, args);
+    case 'extraform': {
+      const list = N.uncounted(s);
+      const no = N.mayEdit(s, me, me) || (list.length ? null : 'Semua tambahan udah kehitung.');
+      return no ? refuse(interaction, no) : interaction.showModal(extrasModal(s, list));
+    }
+    case 'extras': return submitExtras(interaction, s);
     case 'samain': {
       const place = s.places[Number(args[0])];
       const r = N.followMenu(sid, me, place?.name);

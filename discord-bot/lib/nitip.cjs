@@ -11,7 +11,8 @@
  *   status: open | closed | cancelled | billed
  *   A place that is dropped gets `off` instead of being removed: button ids point at its index, and
  *   turning it back on brings its orders back.
- * line: { place, name, price (null = not known yet), qty, opts: [..], note }
+ * line: { place, name, price (null = not known yet), qty, opts: [..], note, add? }
+ *   An extra (perkedel, more rice) is a line of its own: named "+ Perkedel", or `add` when it is a menu item.
  *
  * Everything is written to disk on each change, so a restart loses nothing.
  */
@@ -19,6 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const { withFileLock, writeFileAtomic } = require('../utils/file-lock.cjs');
 const { parseAmount } = require('../utils/amount-parse.cjs');
+const { isExtra, parts, readPart, readNote, wishes } = require('./order-extras.cjs');
 
 const DATA = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const dbFile = () => process.env.NITIP_DB_PATH || path.join(DATA, 'nitip.json');
@@ -212,12 +214,15 @@ const unpriced = (lines) => lines.some((l) => l.price == null);
 const total = (s) => people(s).reduce((t, o) => t + sum(o.lines), 0);
 
 const sameLine = (a, b) => a.place === b.place && a.name.toLowerCase() === b.name.toLowerCase()
-  && a.price === b.price && a.note === b.note && a.opts.join('|') === b.opts.join('|');
+  && a.price === b.price && a.note === b.note && !a.add === !b.add && a.opts.join('|') === b.opts.join('|');
 
 function lineText(l) {
   const extra = [...l.opts, l.note].filter(Boolean).join(', ');
-  return `${l.qty > 1 ? `${l.qty}x ` : ''}${l.name}${extra ? ` (${extra})` : ''}`;
+  const many = l.qty > 1 ? `${l.qty}x ` : '';
+  return `${isExtra(l) ? `+ ${many}${l.name.replace(/^\+\s*/, '')}` : many + l.name}${extra ? ` (${extra})` : ''}`;
 }
+/** Several lines as one text; an extra brings its own plus. */
+const linesText = (lines, sep = ', ') => lines.map(lineText).reduce((t, l) => (t ? `${t}${l.startsWith('+') ? ' ' : sep}${l}` : l), '');
 
 /** Who may change an order: the person while it's open, the opener at any time before billing. */
 function mayEdit(s, userId, key) {
@@ -240,23 +245,64 @@ function optsFor(menu, item, items, opts) {
   });
 }
 
+/** What this extra cost the last time it was on a bill here, or null. */
+function lastPrice(place) {
+  let old = null;
+  return (name) => {
+    old ||= Object.values(readDB().sessions).filter((s) => s.status === 'billed').sort((a, b) => b.createdAt - a.createdAt)
+      .flatMap((s) => s.orders.flatMap((o) => o.lines)).filter((l) => l.place === place && l.price && l.name.startsWith('+'));
+    return old.find((l) => l.name.toLowerCase() === name.toLowerCase())?.price ?? null;
+  };
+}
+const extraLine = (place, x) => ({ place, name: cut(x.name, 80), price: x.price, qty: x.qty || 1, opts: [], note: '', ...(x.add ? { add: true } : {}) });
+const readFor = (place, text) => readNote(clean(text), getMenu(place), lastPrice(place));
+
+/** Orders from one typed line. "nasi ayam 17k, perkedel 5k" is two; "nasi ayam, pedes 17k" is one. */
+function typedLines(place, text, opts) {
+  const menu = getMenu(place);
+  const one = (t) => {
+    const s = splitPrice(t);
+    // Typing the name of something on the menu still gets the menu's price.
+    const known = s.price == null && menu?.items.find((i) => i.name.toLowerCase() === s.name.toLowerCase());
+    return { place, name: known ? known.name : s.name, price: known ? known.price : s.price, qty: 1, opts, note: '' };
+  };
+  const whole = one(text);
+  const onMenu = menu?.items.some((i) => i.name.toLowerCase() === whole.name.toLowerCase());
+  if (!whole.name || onMenu) return whole.name ? [whole] : [];
+  const cuts = parts(clean(text)).map((t) => ({ t, x: /^(?:\+|tambah|nambah)/i.test(t) ? readPart(t, menu, lastPrice(place)) : null, l: one(t) }));
+  const adds = ({ x }) => !!x?.extras.length;
+  if (cuts.length === 1 && cuts[0].x) {
+    const { x, l } = cuts[0];
+    return x.extras.length ? x.extras.map((e) => extraLine(place, e))
+      : [{ ...l, name: x.open[0]?.name ? `+ ${x.open[0].name}` : l.name, price: x.open[0]?.price ?? l.price, opts: [] }];
+  }
+  if (cuts.filter((c) => adds(c) || c.l.price != null).length < 2) return [whole];
+  const out = [];
+  let before = [];
+  for (const c of cuts) {
+    if (adds(c)) out.push(...c.x.extras.map((e) => extraLine(place, e)));
+    else if (c.l.price != null) { out.push({ ...c.l, note: cut(before.join(', '), 100) }); before = []; }
+    else if (out.length) out[out.length - 1].note = cut([out[out.length - 1].note, c.t].filter(Boolean).join(', '), 100);
+    else before.push(c.t);
+  }
+  return out;
+}
+
 /**
- * Lines from one submitted form. Picked menu items get the options and the text as a note;
+ * Lines from one submitted form. Picked menu items get the options and the text as a note, and the
+ * extras in that text count once, as lines of their own;
  * with nothing picked, each line of the text is an order by itself ("es teh 5k").
  */
 function linesFromForm({ place, picked = [], opts = [], text = '' }) {
   const menu = getMenu(place);
   const items = picked.map((name) => menu?.items.find((i) => i.name === name)).filter(Boolean);
   if (items.length) {
-    const note = cut(clean(text), 100);
-    return items.map((i) => ({ place, name: i.name, price: i.price, qty: 1, opts: optsFor(menu, i, items, opts), note }));
+    const r = readFor(place, text);
+    const note = cut(r.note, 100);
+    return [...items.map((i) => ({ place, name: i.name, price: i.price, qty: 1, opts: optsFor(menu, i, items, opts), note })),
+      ...r.extras.map((x) => extraLine(place, x))];
   }
-  return String(text).split('\n').map((t) => splitPrice(t)).filter((t) => t.name)
-    .slice(0, 10).map((t) => {
-      // Typing the name of something on the menu still gets the menu's price.
-      const known = t.price == null && menu?.items.find((i) => i.name.toLowerCase() === t.name.toLowerCase());
-      return { place, name: known ? known.name : t.name, price: known ? known.price : t.price, qty: 1, opts, note: '' };
-    });
+  return String(text).split('\n').flatMap((t) => typedLines(place, t, opts)).slice(0, 10);
 }
 
 function mergeInto(order, lines) {
@@ -317,7 +363,7 @@ function editStart(l) {
   return { item, text: item ? l.note : `${l.name}${l.price == null ? '' : ` ${short(l.price)}`}` };
 }
 
-/** One line after the edit form: { line } or { error }. A new pick wins over the one that was already selected. */
+/** One line after the edit form: { line, extras } or { error }. A new pick wins over the one that was already selected. */
 function editedLine(l, { picked = [], opts = [], text = '' }) {
   const menu = getMenu(l.place);
   const start = editStart(l);
@@ -328,18 +374,20 @@ function editedLine(l, { picked = [], opts = [], text = '' }) {
   if (item) {
     const same = item.name === start.item?.name;
     const fits = (c) => { const o = menu.options?.find((x) => x.choices.includes(c)); return !o || optionFits(o, item); };
-    return { line: {
-      ...l, name: item.name, price: same && l.price != null ? l.price : item.price,
+    const { add, ...rest } = l;
+    const r = readFor(l.place, !start.item && typed === start.text ? l.note : typed);
+    return { extras: r.extras.map((x) => extraLine(l.place, x)), line: {
+      ...rest, ...(add && same ? { add } : {}), name: item.name, price: same && l.price != null ? l.price : item.price,
       // An option left over from the old item goes when the new one doesn't take it.
       opts: opts.filter((c) => same || fits(c) || !l.opts.includes(c)),
-      note: !start.item && typed === start.text ? l.note : cut(clean(typed), 100),
+      note: cut(r.note, 100),
     } };
   }
   if (!typed || (start.item && typed === start.text)) return { error: 'Pilih menunya, atau tulis sendiri di catatan.' };
-  const t = splitPrice(typed.split('\n')[0]);
-  if (!t.name) return { error: 'Pesenannya gak kebaca, coba lagi.' };
+  const [t, ...extras] = typedLines(l.place, typed.split('\n')[0], opts);
+  if (!t) return { error: 'Pesenannya gak kebaca, coba lagi.' };
   const known = menu?.items.find((i) => i.name.toLowerCase() === t.name.toLowerCase());
-  return { line: { ...l, name: known ? known.name : t.name, price: t.price ?? known?.price ?? null, opts, note: start.item ? '' : l.note } };
+  return { extras, line: { ...t, name: known ? known.name : t.name, qty: l.qty, note: t.note || (start.item ? '' : l.note) } };
 }
 
 /** Change one line in place. */
@@ -354,7 +402,7 @@ function editLine(id, actorId, key, index, tag, form) {
     if (r.error) return r;
     const lines = order.lines;
     order.lines = [];
-    lines.forEach((l, i) => mergeInto(order, [i === index ? r.line : l]));
+    lines.forEach((l, i) => mergeInto(order, i === index ? [r.line, ...r.extras] : [l]));
     remember(db, s, order);
     return { order };
   });
@@ -451,6 +499,50 @@ function swapItems(id, actorId, { place, gone, to, keys = [] }) {
     }
     if (!changed.length) return { error: 'Gak ada yang mesen itu. Cek lagi orangnya.' };
     return { changed, before, after: total(s) };
+  });
+}
+
+/**
+ * Extras somebody wrote that are in no total yet: [{ id, place, text, name, price, who: [names], keys }],
+ * one per wish and place. `price` is what they typed, if anything.
+ */
+function uncounted(s) {
+  const found = new Map();
+  for (const o of people(s)) for (const l of o.lines) {
+    if (!l.note) continue;
+    for (const x of wishes(l.note, getMenu(l.place), lastPrice(l.place)).filter((y) => y.count)) {
+      const k = `${l.place}|${x.text.toLowerCase()}`;
+      if (s.freeExtras?.includes(k)) continue;
+      if (!found.has(k)) found.set(k, { id: require('crypto').createHash('md5').update(k).digest('hex').slice(0, 8), k, place: l.place, text: x.text, name: x.name, price: x.price && x.price * x.qty, who: [], keys: [] });
+      const f = found.get(k);
+      if (!f.keys.includes(o.key)) { f.keys.push(o.key); f.who.push(o.name); }
+    }
+  }
+  return [...found.values()];
+}
+
+/** The opener priced them: prices = { <id>: rupiah, 0 = free }. Counts once per person who wrote it. */
+function countExtras(id, actorId, prices) {
+  return updateSession(id, (s, db) => {
+    if (actorId !== s.creator.id) return { error: 'Cuma yang buka nitip yang bisa.' };
+    const no = mayEdit(s, actorId, actorId);
+    if (no) return { error: no };
+    const before = total(s);
+    const done = uncounted(s).filter((x) => prices[x.id] != null);
+    if (!done.length) return { error: 'Belum ada harga yang diisi, atau pesenannya udah berubah.' };
+    for (const x of done) {
+      if (!prices[x.id]) { (s.freeExtras ||= []).push(x.k); continue; }
+      for (const key of x.keys) {
+        const order = findOrder(s, key);
+        for (const l of order.lines) if (l.place === x.place && l.note) {
+          l.note = wishes(l.note, getMenu(x.place), lastPrice(x.place)).map((w) => w.text).filter((t) => t.toLowerCase() !== x.text.toLowerCase()).join(', ');
+        }
+        const name = (x.name || 'tambahan').replace(/^\+\s*/, '');
+        mergeInto(order, [extraLine(x.place, { name: `+ ${name[0].toUpperCase()}${name.slice(1)}`, price: prices[x.id] })]);
+        remember(db, s, order);
+      }
+    }
+    return { done, before, after: total(s) };
   });
 }
 
@@ -700,10 +792,19 @@ function sayOption(menu, choice) {
 function sellerRecap(s) {
   return activePlaces(s).map((p) => {
     const menu = getMenu(p.name);
-    const lines = people(s).flatMap((o) => o.lines.filter((l) => l.place === p.name));
+    const lines = [];
     const rows = new Map();
-    for (const l of lines) {
-      const say = [l.name, ...l.opts.map((c) => sayOption(menu, c))].join(' ') + (l.note ? ` (${l.note})` : '');
+    const say1 = (l) => [lineText({ ...l, qty: isExtra(l) ? l.qty : 1, opts: [], note: '' }), ...l.opts.map((c) => sayOption(menu, c))].join(' ') + (l.note ? ` (${l.note})` : '');
+    const said = [];
+    for (const o of people(s)) {
+      const mine = o.lines.filter((l) => l.place === p.name);
+      lines.push(...mine);
+      const dishes = mine.filter((l) => !isExtra(l));
+      // With one dish it is clear which one the extras go on. Otherwise they are read out by themselves.
+      if (dishes.length === 1 && dishes[0].qty === 1) said.push({ l: dishes[0], say: [...dishes, ...mine.filter(isExtra)].map(say1).join(' ') });
+      else for (const l of mine) said.push({ l, say: say1({ ...l, qty: 1 }) });
+    }
+    for (const { l, say } of said) {
       const at = menu?.items.findIndex((i) => i.name === l.name) ?? -1;
       const row = rows.get(say.toLowerCase()) || { say, qty: 0, at: at < 0 ? 999 : at };
       row.qty += l.qty;
@@ -778,7 +879,7 @@ function billNames(s, nameOf = (o) => o.name) {
 
 /** "Nay 15k Paha atas (Dipisah)" per person; ? where a price is still missing. */
 const billText = (names) => names
-  .map((p) => `${p.name} ${unpriced(p.lines) ? '?' : short(sum(p.lines))} ${p.lines.map(lineText).join(' + ')}`).join('\n');
+  .map((p) => `${p.name} ${unpriced(p.lines) ? '?' : short(sum(p.lines))} ${linesText(p.lines, ' + ')}`).join('\n');
 
 /**
  * Read the edited bill back. `extra` (delivery, parking) is split evenly to the rupiah.
@@ -845,7 +946,7 @@ module.exports = {
   cut, clean, rp, short, splitPrice, parseDeadline, wibDate, wibTime,
   setPrice, followMenu, setMenuPrice, behindMenu,
   setAdvance, askPrepay, markPrepaid, prepayClaim, dues,
-  createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, mayEdit,
+  createSession, activePlaces, people, findOrder, linesOf, sum, unpriced, total, lineText, linesText, mayEdit, uncounted, countExtras,
   liveCards, replaceCard, forgetCard, setPingCard,
   linesFromForm, addLines, removeLine, lineTag, editStart, editLine, hasHistory, lastOrder, regulars, choices, orderedItems, replacementFor, swapItems, repeatLast, guestKey, ensurePerson, setStatus, setPlaces, remindDue, setReminder, staleReminders, clearReminder, closeDue, sellerRecap,
   shoppingList, shoppingText, billNames, billText, parseBill, claimBilling, finishBilling, releaseBilling,
