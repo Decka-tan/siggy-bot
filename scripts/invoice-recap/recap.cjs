@@ -140,25 +140,19 @@ const fill = (tpl, map) => tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => {
 
 // Banner: top 3 each, a fixed layout.
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const bannerRows = (arr, cls) =>
-  arr.slice(0, 3).map((x, i) => `<div class="row"><span><i>${i + 1}</i>${esc(x.name)}</span><em class="${cls}">${dots(x.total)}</em></div>`).join('\n        ') ||
-  '<div class="row"><span>-</span></div>';
+const bannerRows = (arr) =>
+  arr.slice(0, 3).map((x) => `<div class="row"><span>${esc(x.name)}</span><b>${dots(x.total)}</b></div>`).join('\n        ') ||
+  '<div class="row"><span>Gak ada</span></div>';
 const banner = {
   MONTH: monthName(month),
   YEAR: month.slice(0, 4),
   TOTAL: rp(cur.total),
-  BADGE: change === null ? '' : `<div class="badge ${change >= 0 ? 'up' : 'down'}">${change >= 0 ? '▲' : '▼'} ${Math.abs(change)}% vs ${monthShort(prev.key)}</div>`,
-  SUBLINE: biggest6 ? 'Paling gede dalam 6 bulan terakhir' : `${cur.people} orang ikut patungan`,
-  COUNT: String(cur.count),
-  PAID_PCT: `${cur.paidPct}%`,
-  OPEN_SHORT: rpShort(cur.open),
-  DEBTOR_ROWS: bannerRows(cur.debtors, 'red'),
-  FRONTER_ROWS: bannerRows(cur.fronters, 'amber'),
-  BUBBLE: `${monthName(shiftMonth(month, 1))} cek dompet dulu ya sebelum ikut patungan 😾`,
-  AS_OF: (() => {
-    const [y, m, d] = jakarta(Date.now()).split('-');
-    return `${Number(d)} ${monthShort(`${y}-${m}`)} ${y}`;
-  })(),
+  SUMMARY:
+    `${cur.count} invoice, ${cur.people} orang ikut.` +
+    (change === null ? '' : ` ${change >= 0 ? 'Naik' : 'Turun'} ${Math.abs(change)}% dari ${monthName(prev.key)}.`) +
+    (cur.open > 0 ? `<br>Udah lunas ${cur.paidPct}%, yang belum balik ${rp(cur.open)}.` : '<br>Udah lunas semua.'),
+  DEBTOR_ROWS: bannerRows(cur.debtors),
+  FRONTER_ROWS: bannerRows(cur.fronters),
 };
 
 fs.mkdirSync(OUT, { recursive: true });
